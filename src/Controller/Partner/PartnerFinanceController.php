@@ -193,17 +193,14 @@ class PartnerFinanceController extends AbstractController
         // Montant actuellement dans available_balance mais qui sera débité dès
         // que l'admin traitera les remboursements en attente : à afficher comme
         // un solde "à risque", distinct du solde bloqué pour retrait (reserved).
-        $pendingRefundsAmount = (string) ($this->em->getRepository(PaymentLog::class)->createQueryBuilder('pl')
-            ->select('COALESCE(SUM(pl.amount), 0)')
-            ->join('pl.reservation', 'r2')
-            ->join('r2.trip', 't2')
-            ->where('t2.agency = :agency')
-            ->andWhere('pl.status = :pendingStatus')
-            ->setParameter('agency', $agency)
-            ->setParameter('pendingStatus', 'REFUND_PENDING')
-            ->getQuery()
-            ->getSingleScalarResult());
-        $pendingRefundsAmount = bcadd((string) $pendingRefundsAmount, '0.00', 2);
+        //
+        // 👈 CORRIGÉ : sommait auparavant pl.amount (montant BRUT payé par le
+        // client, frais plateforme + momo inclus). Or WalletService::debitForRefund()
+        // ne débite in fine que le montant NET déjà crédité (celui de
+        // WalletTransaction::SOURCE_RESERVATION_PAYMENT). Sommer le brut ici
+        // gonflait artificiellement ce solde "à risque" (voir aussi
+        // getPendingRefundAmount(), même correctif, utilisée par createWithdrawal()).
+        $pendingRefundsAmount = number_format($this->getPendingRefundAmount($agency), 2, '.', '');
 
         // La commission plateforme est calculée UNIQUEMENT sur le périmètre des
         // réservations actuellement actives (confirmées et non annulées) : c'est
@@ -213,6 +210,8 @@ class PartnerFinanceController extends AbstractController
         // les frais déduits par rapport au chiffre d'affaires réellement actif.
         if (empty($activeReservationIds)) {
             $platformFees = '0.00';
+            $momoFees = '0.00';
+            $netRevenue = '0.00';
         } else {
             $platformFees = (string) $this->em->getRepository(WalletTransaction::class)->createQueryBuilder('wt')
                 ->select('COALESCE(SUM(wt.amount), 0) as total')
@@ -226,9 +225,43 @@ class PartnerFinanceController extends AbstractController
                 ->getQuery()
                 ->getSingleScalarResult();
             $platformFees = bcadd((string) $platformFees, '0.00', 2);
+
+            // 👈 NOUVEAU (traçabilité) : frais momo d'encaissement déjà inclus
+            // dans $grossRevenue mais qui ne revient ni à l'agence ni à la
+            // plateforme (pass-through, voir WalletService::recordMomoCollectionFee()).
+            // Exposé séparément pour que le partenaire comprenne l'écart entre
+            // "revenue" (brut payé par le client) et "netRevenue".
+            $momoFees = (string) $this->em->getRepository(WalletTransaction::class)->createQueryBuilder('wt')
+                ->select('COALESCE(SUM(wt.amount), 0) as total')
+                ->where('wt.source = :source')
+                ->andWhere('wt.reservation IN (:reservationIds)')
+                ->setParameter('source', WalletTransaction::SOURCE_MOMO_COLLECTION_FEE)
+                ->setParameter('reservationIds', $activeReservationIds)
+                ->getQuery()
+                ->getSingleScalarResult();
+            $momoFees = bcadd((string) $momoFees, '0.00', 2);
+
+            // 👈 CORRIGÉ (bug principal) : netRevenue = grossRevenue - platformFees
+            // ne retirait jamais le frais momo, alors qu'il est bien inclus dans
+            // reservation.totalAmount / $grossRevenue. Le partenaire voyait donc
+            // un "revenu net" supérieur à ce qui est réellement crédité à son
+            // wallet. On aligne maintenant sur le ledger (WalletTransaction::
+            // SOURCE_RESERVATION_PAYMENT), qui contient déjà le montant NET exact
+            // tel que crédité par WalletService::creditForReservationPayment() —
+            // source de vérité unique, pas de recalcul dupliqué des frais ici.
+            $netRevenue = (string) $this->em->getRepository(WalletTransaction::class)->createQueryBuilder('wt')
+                ->select('COALESCE(SUM(wt.amount), 0) as total')
+                ->where('wt.wallet = :wallet')
+                ->andWhere('wt.source = :source')
+                ->andWhere('wt.reservation IN (:reservationIds)')
+                ->setParameter('wallet', $wallet)
+                ->setParameter('source', WalletTransaction::SOURCE_RESERVATION_PAYMENT)
+                ->setParameter('reservationIds', $activeReservationIds)
+                ->getQuery()
+                ->getSingleScalarResult();
+            $netRevenue = bcadd((string) $netRevenue, '0.00', 2);
         }
 
-        $netRevenue = bcsub($grossRevenue, $platformFees, 2);
         if (bccomp($netRevenue, '0.00', 2) < 0) {
             $netRevenue = '0.00';
         }
@@ -358,6 +391,7 @@ class PartnerFinanceController extends AbstractController
             'revenue' => $grossRevenue,
             'netRevenue' => $netRevenue,
             'platformFees' => $platformFees,
+            'momoFees' => $momoFees,
             'revenueChange' => '0%',
             'activeTrips' => $totalTrips,
             'totalPassengers' => $totalPassengers,
@@ -670,16 +704,45 @@ class PartnerFinanceController extends AbstractController
         ], Response::HTTP_CREATED);
     }
 
+    /**
+     * Montant NET (déjà crédité au wallet agence, frais plateforme + momo
+     * retirés) des réservations dont le remboursement est en attente de
+     * traitement par l'admin (PaymentLog.status = REFUND_PENDING).
+     *
+     * 👈 CORRIGÉ : sommait auparavant pl.amount (montant BRUT payé par le
+     * client). Or WalletService::debitForRefund() ne débite in fine que le
+     * montant NET déjà crédité (WalletTransaction::SOURCE_RESERVATION_PAYMENT).
+     * Sommer le brut ici gonflait ce solde "à risque" au-delà du réel et
+     * bloquait des demandes de retrait alors que le solde disponible net
+     * était suffisant.
+     */
     private function getPendingRefundAmount(Agency $agency): float
     {
-        $pendingRefundAmount = $this->em->getRepository(PaymentLog::class)->createQueryBuilder('pl')
-            ->select('COALESCE(SUM(pl.amount), 0)')
+        $reservationIds = $this->em->getRepository(PaymentLog::class)->createQueryBuilder('pl')
+            ->select('DISTINCT IDENTITY(pl.reservation) as reservationId')
             ->join('pl.reservation', 'r')
             ->join('r.trip', 't')
             ->where('t.agency = :agency')
             ->andWhere('pl.status = :pendingStatus')
             ->setParameter('agency', $agency)
             ->setParameter('pendingStatus', 'REFUND_PENDING')
+            ->getQuery()
+            ->getArrayResult();
+        $reservationIds = array_map(static fn(array $row) => (int) $row['reservationId'], $reservationIds);
+
+        if (empty($reservationIds)) {
+            return 0.0;
+        }
+
+        $wallet = $this->walletService->getOrCreateWallet($agency);
+        $pendingRefundAmount = $this->em->getRepository(WalletTransaction::class)->createQueryBuilder('wt')
+            ->select('COALESCE(SUM(wt.amount), 0)')
+            ->where('wt.wallet = :wallet')
+            ->andWhere('wt.source = :source')
+            ->andWhere('wt.reservation IN (:reservationIds)')
+            ->setParameter('wallet', $wallet)
+            ->setParameter('source', WalletTransaction::SOURCE_RESERVATION_PAYMENT)
+            ->setParameter('reservationIds', $reservationIds)
             ->getQuery()
             ->getSingleScalarResult();
 
@@ -795,23 +858,30 @@ class PartnerFinanceController extends AbstractController
 
         $start = $request->query->get('start');
         $end = $request->query->get('end');
+        $wallet = $this->walletService->getOrCreateWallet($agency);
 
-        $qb = $this->em->getRepository(Reservation::class)->createQueryBuilder('r')
-            ->select('r.transactionReference AS reference, r.totalAmount AS amount, r.paymentStatus AS status, r.createdAt AS createdAt')
-            ->join('r.trip', 't')
-            ->where('t.agency = :agency')
-            ->setParameter('agency', $agency)
-            ->andWhere('r.paymentStatus = :paid')
-            ->setParameter('paid', 'paye');
+        // 👈 CORRIGÉ : sommait auparavant r.totalAmount (montant BRUT payé par
+        // le client, frais plateforme + momo inclus), ce qui rendait le
+        // graphique "Flux financiers" (GestionFinancePage côté front)
+        // incohérent avec le solde réellement crédité à l'agence. On
+        // s'appuie maintenant sur le ledger (WalletTransaction::
+        // SOURCE_RESERVATION_PAYMENT), qui contient déjà le montant NET
+        // exact crédité par WalletService::creditForReservationPayment().
+        $qb = $this->em->getRepository(WalletTransaction::class)->createQueryBuilder('wt')
+            ->select('wt.createdAt AS createdAt, wt.amount AS amount')
+            ->where('wt.wallet = :wallet')
+            ->andWhere('wt.source = :source')
+            ->setParameter('wallet', $wallet)
+            ->setParameter('source', WalletTransaction::SOURCE_RESERVATION_PAYMENT);
 
         if ($start) {
-            $qb->andWhere('r.createdAt >= :start')->setParameter('start', new \DateTime($start));
+            $qb->andWhere('wt.createdAt >= :start')->setParameter('start', new \DateTime($start));
         }
         if ($end) {
-            $qb->andWhere('r.createdAt <= :end')->setParameter('end', new \DateTime($end));
+            $qb->andWhere('wt.createdAt <= :end')->setParameter('end', new \DateTime($end));
         }
 
-        $results = $qb->orderBy('r.createdAt', 'ASC')->getQuery()->getArrayResult();
+        $results = $qb->orderBy('wt.createdAt', 'ASC')->getQuery()->getArrayResult();
         $series = [];
         foreach ($results as $row) {
             $dateKey = $row['createdAt']->format('Y-m-d');
