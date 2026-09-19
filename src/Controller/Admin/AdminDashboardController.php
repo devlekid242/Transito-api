@@ -20,6 +20,8 @@ use App\Repository\PaymentLogRepository;
 use App\Repository\SupportTicketRepository;
 use App\Repository\UserRepository;
 use App\Repository\AgentRepository;
+use App\Repository\ApplicationRepository;
+use App\Repository\AgencyDocumentRepository;
 use App\Repository\WalletTransactionRepository;
 use App\Repository\RefundRequestRepository;
 use App\Repository\TicketRepository;
@@ -53,8 +55,9 @@ class AdminDashboardController extends AbstractController
         private WalletTransactionRepository $walletTransactionRepository,
         private PaymentLogRepository $paymentLogRepository,
         private SupportTicketRepository $supportTicketRepository,
+        private ApplicationRepository $applicationRepository,
+        private AgencyDocumentRepository $agencyDocumentRepository,
         private RefundRequestRepository $refundRequestRepository,
-        private TicketRepository $ticketRepository,
     ) {}
 
     /**
@@ -66,39 +69,39 @@ class AdminDashboardController extends AbstractController
         // Parse date range from query parameters
         $startDate = $request->query->get('start_date') ? new \DateTime($request->query->get('start_date')) : new \DateTime('-30 days');
         $endDate = $request->query->get('end_date') ? new \DateTime($request->query->get('end_date')) : new \DateTime('now');
-        
+
         // Active and total agencies
         $totalAgencies = $this->agencyRepository->count([]);
         $activeAgencies = $this->agencyRepository->count(['status' => 'active']);
-        
+
         // Total users (clients + agents)
         $totalUsers = $this->userRepository->count([]);
         $newUsersThisWeek = $this->getNewUsersThisWeek();
-        
+
         // Financial metrics
         $totalBalanceLocked = $this->walletRepository->getTotalReservedBalance();
         $totalBalanceAvailable = $this->walletRepository->getTotalAvailableBalance();
         $totalBlockedBalance = $this->walletRepository->getTotalBlockedBalance();
         $platformRevenue = $this->walletTransactionRepository->getPlatformRevenue($startDate, $endDate);
         $pendingRefundsAmount = $this->paymentLogRepository->getPendingRefundsAmount();
-        
+
         // Daily/Weekly reservations
         $reservationsToday = $this->reservationRepository->countReservationsToday();
         $reservationsThisWeek = $this->reservationRepository->countReservationsThisWeek();
-        
+
         // Withdrawal alerts
         $pendingWithdrawalsCount = $this->withdrawalRepository->count(['status' => 'pending']);
         $pendingWithdrawalsAmount = $this->withdrawalRepository->getPendingWithdrawalsAmount();
-        
+
         // Agents count
         // $totalAgents = $this->userRepository->count(['roles' => 'ROLE_PARTNER']);
         $totalAgents = $this->agentRepository->count([]);
         $activeClientsToday = $this->getActiveClientsToday();
-        
+
         // Fill rate and cancellation rate (calculated from reservations)
         $fillRate = $this->reservationRepository->getAverageFillRate();
         $cancellationRate = $this->reservationRepository->getCancellationRate();
-        
+
         return $this->json([
             'success' => true,
             'data' => [
@@ -148,21 +151,21 @@ class AdminDashboardController extends AbstractController
             ['createdAt' => 'DESC'],
             5
         );
-        
+
         $recentReservations = $this->reservationRepository->findBy(
             [],
             ['createdAt' => 'DESC'],
             5
         );
-        
+
         $recentSupportTickets = $this->supportTicketRepository->findBy(
             ['status' => 'open'],
             ['createdAt' => 'DESC'],
             5
         );
-        
+
         $activity = [];
-        
+
         // Process withdrawals
         foreach ($recentWithdrawals as $withdrawal) {
             $activity[] = [
@@ -178,7 +181,7 @@ class AdminDashboardController extends AbstractController
                 'iconColor' => 'text-amber-600',
             ];
         }
-        
+
         // Process reservations
         foreach ($recentReservations as $reservation) {
             $activity[] = [
@@ -194,7 +197,7 @@ class AdminDashboardController extends AbstractController
                 'iconColor' => 'text-blue-600',
             ];
         }
-        
+
         // Process support tickets
         foreach ($recentSupportTickets as $ticket) {
             $activity[] = [
@@ -210,14 +213,14 @@ class AdminDashboardController extends AbstractController
                 'iconColor' => 'text-red-600',
             ];
         }
-        
+
         // Sort by date and time (most recent first)
-        usort($activity, function($a, $b) {
+        usort($activity, function ($a, $b) {
             $dateA = $a['date'] . ' ' . $a['time'];
             $dateB = $b['date'] . ' ' . $b['time'];
             return strtotime($dateB) <=> strtotime($dateA);
         });
-        
+
         return $this->json([
             'success' => true,
             'data' => array_slice($activity, 0, 10), // Return top 10
@@ -232,14 +235,14 @@ class AdminDashboardController extends AbstractController
     public function getAlerts(): JsonResponse
     {
         $alerts = [];
-        
+
         // Pending withdrawals alert
         $pendingWithdrawals = $this->withdrawalRepository->findBy(['status' => 'pending']);
         if (!empty($pendingWithdrawals)) {
-            $totalAmount = array_reduce($pendingWithdrawals, function($sum, $w) {
+            $totalAmount = array_reduce($pendingWithdrawals, function ($sum, $w) {
                 return $sum + (float) $w->getAmount();
             }, 0);
-            
+
             $alerts[] = [
                 'id' => 'alert_withdrawals',
                 'type' => 'withdrawal',
@@ -250,14 +253,14 @@ class AdminDashboardController extends AbstractController
                 'severity' => count($pendingWithdrawals) > 5 ? 'danger' : 'warning',
             ];
         }
-        
+
         // Pending refunds alert
         $pendingRefunds = $this->paymentLogRepository->findBy(['status' => 'REFUND_PENDING']);
         if (!empty($pendingRefunds)) {
-            $refundAmount = array_reduce($pendingRefunds, function($sum, $pl) {
+            $refundAmount = array_reduce($pendingRefunds, function ($sum, $pl) {
                 return $sum + (float) ($pl->getAmount() ?? 0);
             }, 0);
-            
+
             $alerts[] = [
                 'id' => 'alert_refunds',
                 'type' => 'refund',
@@ -268,13 +271,70 @@ class AdminDashboardController extends AbstractController
                 'severity' => count($pendingRefunds) > 3 ? 'danger' : 'warning',
             ];
         }
-        
+
+        // Open support tickets alert
+        $openSupportTickets = $this->supportTicketRepository->count(['status' => 'open']);
+        if ($openSupportTickets > 0) {
+            $alerts[] = [
+                'id' => 'alert_support',
+                'type' => 'support',
+                'label' => sprintf('%d ticket(s) de support ouvert(s)', $openSupportTickets),
+                'description' => 'Des tickets de support nécessitent votre attention',
+                'amount' => null,
+                'count' => $openSupportTickets,
+                'severity' => $openSupportTickets > 5 ? 'danger' : 'warning',
+            ];
+        }
+
+        // Partnership applications awaiting moderation
+        $pendingApplications = $this->applicationRepository->count(['status' => 'PENDING'])
+            + $this->applicationRepository->count(['status' => 'UNDER_REVIEW']);
+        if ($pendingApplications > 0) {
+            $alerts[] = [
+                'id' => 'alert_applications',
+                'type' => 'application',
+                'label' => sprintf('%d candidature(s) à examiner', $pendingApplications),
+                'description' => 'Des candidatures d\'agence nécessitent une décision',
+                'amount' => null,
+                'count' => $pendingApplications,
+                'severity' => $pendingApplications > 5 ? 'danger' : 'warning',
+            ];
+        }
+
+        // Agencies awaiting moderation
+        $pendingAgencies = $this->agencyRepository->count(['status' => 'pending']);
+        if ($pendingAgencies > 0) {
+            $alerts[] = [
+                'id' => 'alert_agencies',
+                'type' => 'agency',
+                'label' => sprintf('%d agence(s) à modérer', $pendingAgencies),
+                'description' => 'Des agences nécessitent une validation',
+                'amount' => null,
+                'count' => $pendingAgencies,
+                'severity' => $pendingAgencies > 5 ? 'danger' : 'warning',
+            ];
+        }
+
+        // Agency documents awaiting validation
+        $pendingAgencyDocuments = $this->agencyDocumentRepository->count(['status' => 'pending']);
+        if ($pendingAgencyDocuments > 0) {
+            $alerts[] = [
+                'id' => 'alert_agency_documents',
+                'type' => 'agency_document',
+                'label' => sprintf('%d document(s) d\'agence à vérifier', $pendingAgencyDocuments),
+                'description' => 'Des documents KYC nécessitent une validation',
+                'amount' => null,
+                'count' => $pendingAgencyDocuments,
+                'severity' => $pendingAgencyDocuments > 5 ? 'danger' : 'warning',
+            ];
+        }
+
         // Low balance agencies alert
         $lowBalanceAgencies = $this->walletRepository->findAgenciesWithLowBalance(1000);
         if (!empty($lowBalanceAgencies)) {
             $alerts[] = [
                 'id' => 'alert_low_balance',
-                'type' => 'agency',
+                'type' => 'finance',
                 'label' => sprintf('%d agence(s) avec solde faible', count($lowBalanceAgencies)),
                 'description' => 'Agences avec moins de 1000 FCFA disponibles',
                 'amount' => null,
@@ -282,7 +342,7 @@ class AdminDashboardController extends AbstractController
                 'severity' => 'warning',
             ];
         }
-        
+
         return $this->json([
             'success' => true,
             'data' => $alerts,
@@ -301,16 +361,16 @@ class AdminDashboardController extends AbstractController
         $period = $request->query->get('period', 'monthly'); // daily, weekly, monthly
         $startDate = $request->query->get('start_date') ? new \DateTime($request->query->get('start_date')) : new \DateTime('-8 months');
         $endDate = $request->query->get('end_date') ? new \DateTime($request->query->get('end_date')) : new \DateTime('now');
-        
+
         // Get revenue data
         $revenueChartData = $this->walletTransactionRepository->getRevenueChartData($startDate, $endDate, $period);
-        
+
         // Get new users data (grouped by same period)
         $newUsersByPeriod = $this->userRepository->getNewUsersByPeriod($startDate, $endDate, $period);
-        
+
         // Merge labels (revenue labels are already formatted)
         $labels = $revenueChartData['labels'];
-        
+
         // Ensure new users series matches the same periods
         $newUsersSeries = [];
         foreach ($revenueChartData['labels'] as $label) {
@@ -327,7 +387,7 @@ class AdminDashboardController extends AbstractController
                 $newUsersSeries[] = 0;
             }
         }
-        
+
         return $this->json([
             'success' => true,
             'data' => [
@@ -346,19 +406,19 @@ class AdminDashboardController extends AbstractController
         if (is_string($period)) {
             return $period;
         }
-        
+
         if ($periodType === 'monthly' && $period instanceof \DateTime) {
             return $period->format('Y-m');
         }
-        
+
         if ($periodType === 'weekly' && $period instanceof \DateTime) {
             return $period->format('Y-W');
         }
-        
+
         if ($periodType === 'daily' && $period instanceof \DateTime) {
             return $period->format('Y-m-d');
         }
-        
+
         return (string) $period;
     }
 
@@ -372,8 +432,8 @@ class AdminDashboardController extends AbstractController
         $totalUsers = $this->userRepository->count([]);
         $totalAgents = $this->agentRepository->count([]);
         $totalAdmin = $this->adminRepository->count([]);
-        $totalClients = $totalUsers - ( $totalAgents + $totalAdmin);
-        
+        $totalClients = $totalUsers - ($totalAgents + $totalAdmin);
+
         return $this->json([
             'success' => true,
             'data' => [
@@ -392,7 +452,7 @@ class AdminDashboardController extends AbstractController
     public function getPaymentDistribution(): JsonResponse
     {
         $paymentMethods = $this->reservationRepository->getPaymentMethodDistribution();
-        
+
         $data = [];
         foreach ($paymentMethods as $method => $count) {
             $color = $this->getPaymentMethodColor($method);
@@ -402,7 +462,7 @@ class AdminDashboardController extends AbstractController
                 'color' => $color,
             ];
         }
-        
+
         return $this->json([
             'success' => true,
             'data' => $data,
@@ -417,7 +477,7 @@ class AdminDashboardController extends AbstractController
     public function getKycDistribution(): JsonResponse
     {
         $kycStats = $this->agencyRepository->getKycStatusDistribution();
-        
+
         $data = [];
         foreach ($kycStats as $status => $count) {
             $color = $this->getKycStatusColor($status);
@@ -427,7 +487,7 @@ class AdminDashboardController extends AbstractController
                 'color' => $color,
             ];
         }
-        
+
         return $this->json([
             'success' => true,
             'data' => $data,
@@ -453,7 +513,7 @@ class AdminDashboardController extends AbstractController
                 'fillRate' => round((float) ($route['fillRate'] ?? 0), 1),
             ];
         }
-        
+
         return $this->json([
             'success' => true,
             'data' => $data,
@@ -469,17 +529,17 @@ class AdminDashboardController extends AbstractController
     public function getReservationsTrend(): JsonResponse
     {
         $reservationsByDay = $this->reservationRepository->getReservationsByDay();
-        
+
         $labels = [];
         $series = [];
-        
+
         // Get last 7 days
         for ($i = 6; $i >= 0; $i--) {
             $date = new \DateTime('-' . $i . ' days');
             $dateStr = $date->format('Y-m-d');
-            
+
             $labels[] = $date->format('D'); // Short weekday name
-            
+
             // Find count for this date
             $count = 0;
             foreach ($reservationsByDay as $row) {
@@ -490,7 +550,7 @@ class AdminDashboardController extends AbstractController
             }
             $series[] = $count;
         }
-        
+
         return $this->json([
             'success' => true,
             'data' => [
@@ -509,17 +569,17 @@ class AdminDashboardController extends AbstractController
     public function getNewUsersTrend(): JsonResponse
     {
         $newUsersByMonth = $this->userRepository->getNewUsersByMonth();
-        
+
         $labels = [];
         $series = [];
-        
+
         // Get last 8 months
         for ($i = 7; $i >= 0; $i--) {
             $date = new \DateTime('-' . $i . ' months');
             $monthStr = $date->format('Y-m');
-            
+
             $labels[] = $date->format('M'); // Short month name
-            
+
             // Find count for this month
             $count = 0;
             foreach ($newUsersByMonth as $row) {
@@ -530,7 +590,7 @@ class AdminDashboardController extends AbstractController
             }
             $series[] = $count;
         }
-        
+
         return $this->json([
             'success' => true,
             'data' => [

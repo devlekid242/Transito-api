@@ -124,6 +124,22 @@ class AdminWalletController extends AbstractController
             ];
         }
 
+        
+        // ─────────────────────────────────────────────────────────────
+        // PATCH 1 — AdminWalletController::list()
+        // Ajouter avant le `return $this->json([...])` final :
+        // ─────────────────────────────────────────────────────────────
+        $platformWallet = $this->walletRepository->findOneBy(['type' => Wallet::TYPE_PLATFORM]);
+        $platform = $platformWallet ? [
+            'id' => $platformWallet->getId(),
+            'available' => (float) $platformWallet->getAvailableBalance(),
+            'reserved' => (float) $platformWallet->getReservedBalance(),
+            'blocked' => (float) $platformWallet->getBlockedBalance(),
+            'total' => (float) $platformWallet->getTotalBalance(),
+            'totalEarned' => (float) $platformWallet->getTotalEarned(),
+            'lastTransaction' => $this->getLastTransactionDate($platformWallet),
+        ] : null; 
+
         return $this->json([
             'success' => true,
             'data' => $data,
@@ -135,6 +151,7 @@ class AdminWalletController extends AbstractController
                 'totalWallets' => $total,
                 'frozenWallets' => count(array_filter($walletsWithSummary, fn($item) => $item['frozen'])),
             ],
+            'platform' => $platform,
             'pagination' => [
                 'total' => $total,
                 'page' => $page,
@@ -398,6 +415,10 @@ class AdminWalletController extends AbstractController
             return new JsonResponse(['message' => 'Portefeuille introuvable.'], Response::HTTP_NOT_FOUND);
         }
 
+         if ($wallet->isPlatform()) {
+            return new JsonResponse(['message' => 'Le portefeuille de la plateforme ne peut pas être gelé.'], Response::HTTP_FORBIDDEN);
+        }
+
         if ($wallet->isFrozen()) {
             return new JsonResponse(['message' => 'Ce portefeuille est déjà gelé.'], Response::HTTP_CONFLICT);
         }
@@ -439,6 +460,10 @@ class AdminWalletController extends AbstractController
         
         if (!$wallet) {
             return new JsonResponse(['message' => 'Portefeuille introuvable.'], Response::HTTP_NOT_FOUND);
+        }
+
+        if ($wallet->isPlatform()) {
+            return new JsonResponse(['message' => 'Le portefeuille de la plateforme ne peut pas être gelé.'], Response::HTTP_FORBIDDEN);
         }
 
         if (!$wallet->isFrozen()) {

@@ -46,6 +46,7 @@ class AdminReservationController extends AbstractController
         private TicketRepository $ticketRepository,
         private DomainStateTransitionService $stateTransitions,
         private AdminNotificationService $adminNotificationService,
+        private \App\Service\SidebarBadgeBroadcastService $badgeBroadcastService,
     ) {}
 
     /**
@@ -455,6 +456,14 @@ class AdminReservationController extends AbstractController
 
             $this->em->flush();
             $connection->commit();
+
+            // Notifier les admins de l'annulation
+            $this->adminNotificationService->notifyEvent(
+                'Réservation annulée',
+                sprintf('La réservation #%d a été annulée par un administrateur', $reservation->getId()),
+                'RESERVATION_CANCELLED',
+                ['reservationId' => $reservation->getId(), 'reason' => $reason]
+            );
 
             return $this->json([
                 'success' => true,

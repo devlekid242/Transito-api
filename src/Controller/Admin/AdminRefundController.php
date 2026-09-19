@@ -60,6 +60,7 @@ class AdminRefundController extends AbstractController
         private RescheduleService $rescheduleService,
         private PayoutService $payoutService,
         private AdminNotificationService $adminNotificationService,
+        private \App\Service\SidebarBadgeBroadcastService $badgeBroadcastService,
     ) {
         // Inject repositories into wallet service for advanced features
         $this->walletService->setRefundRequestRepository($this->refundRequestRepository);
@@ -312,6 +313,10 @@ class AdminRefundController extends AbstractController
                 ['refundId' => $refundRequest->getId(), 'amount' => (float)$refundRequest->getRequestedAmount(), 'transactionId' => $result['transactionId']]
             );
 
+            // Mettre à jour le badge de remboursements en attente
+            $remainingRefunds = $this->refundRequestRepository->count(['status' => RefundRequest::STATUS_PENDING]);
+            $this->badgeBroadcastService->updateRefundCount($remainingRefunds);
+
             return new JsonResponse([
                 'success' => true,
                 'message' => 'Remboursement standard traité avec succès.',
@@ -380,6 +385,10 @@ class AdminRefundController extends AbstractController
                 'REFUND_FORCED',
                 ['refundId' => $refundRequest->getId(), 'amount' => (float)$refundRequest->getRequestedAmount(), 'transactionId' => $result['transactionId'], 'force' => true]
             );
+
+            // Mettre à jour le badge de remboursements en attente
+            $remainingRefunds = $this->refundRequestRepository->count(['status' => RefundRequest::STATUS_PENDING]);
+            $this->badgeBroadcastService->updateRefundCount($remainingRefunds);
 
             return new JsonResponse([
                 'success' => true,
@@ -478,6 +487,18 @@ class AdminRefundController extends AbstractController
             ['source' => 'admin.refund.reject', 'reason' => $adminNote]
         );
         $this->em->flush();
+
+        // Notifier les admins du remboursement rejeté
+        $this->adminNotificationService->notifyEvent(
+            'Remboursement rejeté',
+            sprintf('La demande de remboursement #%d a été rejetée. Motif: %s', $refundRequest->getId(), $adminNote),
+            'REFUND_REJECTED',
+            ['refundId' => $refundRequest->getId(), 'reason' => $adminNote]
+        );
+
+        // Mettre à jour le badge de remboursements en attente
+        $remainingRefunds = $this->refundRequestRepository->count(['status' => RefundRequest::STATUS_PENDING]);
+        $this->badgeBroadcastService->updateRefundCount($remainingRefunds);
 
         return new JsonResponse([
             'success' => true,

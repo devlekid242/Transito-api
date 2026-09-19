@@ -45,6 +45,7 @@ class AdminApplicationController extends AbstractController
         private ApplicationApprovalService $approvalService,
         private ValidatorInterface $validator,
         private AdminNotificationService $adminNotificationService,
+        private \App\Service\SidebarBadgeBroadcastService $badgeBroadcastService,
     ) {}
 
     /**
@@ -222,6 +223,11 @@ class AdminApplicationController extends AbstractController
                 ['applicationId' => $application->getId(), 'agencyId' => $result['agencyId'] ?? null, 'agencyName' => $application->getAgencyName()]
             );
 
+            // Mettre à jour le badge des candidatures
+            $pendingApplications = $this->applicationRepository->count(['status' => 'PENDING'])
+                + $this->applicationRepository->count(['status' => 'UNDER_REVIEW']);
+            $this->badgeBroadcastService->updateApplicationCount($pendingApplications);
+
             return $this->json([
                 'success' => true,
                 'message' => 'Candidature approuvée avec succès',
@@ -281,6 +287,23 @@ class AdminApplicationController extends AbstractController
         try {
             // Use the approval service to handle the rejection workflow
             $result = $this->approvalService->rejectApplication($application, $dto, $this->getUser());
+
+            // Notifier les admins du rejet de candidature
+            $this->adminNotificationService->notifyEvent(
+                'Candidature rejetée',
+                sprintf(
+                    'La candidature de l\'agence "%s" a été rejetée. Motif: %s',
+                    $application->getAgencyName() ?? 'N/A',
+                    $dto->rejectionReason ?? 'Non spécifié'
+                ),
+                'APPLICATION_REJECTED',
+                ['applicationId' => $application->getId(), 'reason' => $dto->rejectionReason]
+            );
+
+            // Mettre à jour le badge des candidatures
+            $pendingApplications = $this->applicationRepository->count(['status' => 'PENDING'])
+                + $this->applicationRepository->count(['status' => 'UNDER_REVIEW']);
+            $this->badgeBroadcastService->updateApplicationCount($pendingApplications);
 
             return $this->json([
                 'success' => true,

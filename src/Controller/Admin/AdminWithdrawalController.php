@@ -9,6 +9,7 @@ use App\Entity\RefundRequest;
 use App\Entity\User;
 use App\Entity\WithdrawalRequest;
 use App\Repository\RefundRequestRepository;
+use App\Repository\WalletRepository;
 use App\Service\DomainStateTransitionService;
 use App\Service\AuditLogger;
 use App\Service\WalletService;
@@ -40,11 +41,13 @@ use App\Service\PayoutService;
 class AdminWithdrawalController extends AbstractController
 {
     public function __construct(
+        private WalletRepository $walletRepository,
         private EntityManagerInterface $em,
         private WalletService $walletService,
         private WithdrawalRequestRepository $withdrawalRepository,
         private RefundRequestRepository $refundRequestRepository,
         private \App\Service\AdminNotificationService $adminNotificationService,
+        private \App\Service\SidebarBadgeBroadcastService $badgeBroadcastService,
         private DomainStateTransitionService $stateTransitions,
         private AuditLogger $auditLogger,
         private PayoutService $payoutService,
@@ -128,6 +131,7 @@ class AdminWithdrawalController extends AbstractController
                 'createdAt' => $withdrawal->getCreatedAt()?->format(\DateTimeInterface::ATOM),
             ];
         }
+
 
         return $this->json([
             'success' => true,
@@ -248,6 +252,10 @@ class AdminWithdrawalController extends AbstractController
                 'FINANCE',
                 ['type' => 'withdrawal', 'withdrawalId' => $withdrawal->getId(), 'status' => 'approved', 'agencyId' => $withdrawal->getAgency()?->getId()]
             );
+
+            // Mettre à jour le badge de demande de retrait
+            $remainingWithdrawals = $this->withdrawalRepository->count(['status' => 'pending']);
+            $this->badgeBroadcastService->updateWithdrawalCount($remainingWithdrawals);
 
             return $response;
         } catch (\Throwable $e) {
@@ -420,6 +428,10 @@ class AdminWithdrawalController extends AbstractController
                 'FINANCE',
                 ['type' => 'withdrawal', 'withdrawalId' => $withdrawal->getId(), 'status' => 'rejected', 'agencyId' => $withdrawal->getAgency()?->getId()]
             );
+
+            // Mettre à jour le badge de demande de retrait
+            $remainingWithdrawals = $this->withdrawalRepository->count(['status' => 'pending']);
+            $this->badgeBroadcastService->updateWithdrawalCount($remainingWithdrawals);
         } catch (\Throwable $e) {
             $connection->rollBack();
             throw $e;

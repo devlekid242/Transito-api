@@ -44,6 +44,7 @@ class AdminUserController extends AbstractController
         private PaymentLogRepository $paymentLogRepository,
         private TicketRepository $ticketRepository,
         private AdminNotificationService $adminNotificationService,
+        private \App\Service\SidebarBadgeBroadcastService $badgeBroadcastService,
     ) {}
 
     /**
@@ -560,6 +561,14 @@ class AdminUserController extends AbstractController
 
         $this->em->persist($user);
         $this->em->flush();
+
+        // Notifier les admins du changement de statut
+        $this->adminNotificationService->notifyEvent(
+            $newStatus === 'suspended' ? 'Utilisateur suspendu' : 'Utilisateur réactivé',
+            sprintf('L\'utilisateur %s a été %s', $user->getFullName(), $newStatus === 'suspended' ? 'suspendu' : 'réactivé'),
+            $newStatus === 'suspended' ? 'USER_SUSPENDED' : 'USER_REACTIVATED',
+            ['userId' => $user->getId(), 'status' => $newStatus]
+        );
 
         return $this->json([
             'success' => true,

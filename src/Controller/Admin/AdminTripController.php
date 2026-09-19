@@ -44,6 +44,8 @@ class AdminTripController extends AbstractController
         private StatusMapperService $statusMapperService,
         private TripCancellationService $tripCancellationService,
         private AuditLogger $auditLogger,
+        private \App\Service\SidebarBadgeBroadcastService $badgeBroadcastService,
+        private \App\Service\AdminNotificationService $adminNotificationService,
     ) {}
 
     private function resolveBackendStatusesForFilter(string $status): array
@@ -265,6 +267,14 @@ class AdminTripController extends AbstractController
                     'refundAmountPending' => $result['refundedAmount'],
                     'agencyId' => $trip->getAgency()?->getId(),
                 ]
+            );
+
+            // Notifier les admins de l'annulation du voyage
+            $this->adminNotificationService->notifyEvent(
+                'Voyage annulé par admin',
+                sprintf('Le voyage #%d (%s) a été annulé par un administrateur', $trip->getId(), $trip->getRoute()),
+                'TRIP_CANCELLED',
+                ['tripId' => $trip->getId(), 'reason' => $reason]
             );
 
             return $this->json([

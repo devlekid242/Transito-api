@@ -55,6 +55,7 @@ class AdminAgencyController extends AbstractController
         private AgencyOperationalImpactService $agencyOperationalImpactService,
         private AuditLogger $auditLogger,
         private AdminNotificationService $adminNotificationService,
+        private \App\Service\SidebarBadgeBroadcastService $badgeBroadcastService,
     ) {}
 
     /**
@@ -296,6 +297,18 @@ class AdminAgencyController extends AbstractController
             ['agencyId' => $agency->getId(), 'agencyName' => $agency->getName(), 'adminEmail' => $agency->getEmail()]
         );
 
+        // Notifier les admins de la création d'une nouvelle agence
+        $this->adminNotificationService->notifyEvent(
+            'Nouvelle agence créée',
+            sprintf('Une nouvelle agence "%s" a été créée et est en attente de validation', $agency->getName()),
+            'AGENCY_CREATED',
+            ['agencyId' => $agency->getId(), 'status' => $agency->getStatus()]
+        );
+
+        // Mettre à jour le badge des agences à modérer
+        $pendingAgencies = $this->agencyRepository->count(['status' => 'pending']);
+        $this->badgeBroadcastService->updateAgencyCount($pendingAgencies);
+
         return $this->json([
             'success' => true,
             'message' => "Agence et compte administrateur créés avec succès",
@@ -481,6 +494,18 @@ class AdminAgencyController extends AbstractController
             ['source' => 'admin.agency.toggle-status']
         );
         $this->em->flush();
+
+        // Notifier les admins du changement de statut de l'agence
+        $this->adminNotificationService->notifyEvent(
+            $newStatus === 'suspended' ? 'Agence suspendue' : 'Agence réactivée',
+            sprintf('L\'agence %s a été %s', $agency->getName(), $newStatus === 'suspended' ? 'suspendue' : 'réactivée'),
+            $newStatus === 'suspended' ? 'AGENCY_SUSPENDED' : 'AGENCY_REACTIVATED',
+            ['agencyId' => $agency->getId(), 'status' => $newStatus]
+        );
+
+        // Mettre à jour le badge des agences à modérer (si statut est pending)
+        $pendingAgencies = $this->agencyRepository->count(['status' => 'pending']);
+        $this->badgeBroadcastService->updateAgencyCount($pendingAgencies);
 
         return $this->json([
             'success' => true,

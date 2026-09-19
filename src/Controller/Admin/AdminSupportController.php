@@ -63,7 +63,8 @@ class AdminSupportController extends AbstractController
         // 👈 NOUVEAU : pour retrouver les comptes admin_agence d'une agence
         // quand l'admin répond sur le canal 'agency' (voir addAdminResponse
         // / notifyAgencyPartners).
-        private AgentRepository $agentRepository
+        private AgentRepository $agentRepository,
+        private \App\Service\SidebarBadgeBroadcastService $badgeBroadcastService,
     ) {}
 
     // ==================== SÉRIALISATION ====================
@@ -340,6 +341,10 @@ class AdminSupportController extends AbstractController
                 $this->notificationBroadcaster->broadcast($notification);
             }
         }
+
+        // Mettre à jour le badge de tickets de support ouverts
+        $openTickets = $this->ticketRepository->count(['status' => 'open']);
+        $this->badgeBroadcastService->updateSupportCount($openTickets);
 
         return new JsonResponse(['message' => 'Ticket status updated', 'ticket' => $this->ticketToArray($ticket)], 200);
     }

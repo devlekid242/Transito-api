@@ -128,4 +128,67 @@ class WalletTransactionRepository extends ServiceEntityRepository
                 return 'Y-m';
         }
     }
+
+    /**
+     * Totaux et nombre de lignes par (source, type) pour un wallet.
+     *
+     * @return array<int, array{source: string, type: string, cnt: string|int, total: string|null}>
+     */
+    public function getSourceBreakdown(Wallet $wallet): array
+    {
+        return $this->createQueryBuilder('wt')
+            ->select('wt.source AS source, wt.type AS type, COUNT(wt.id) AS cnt, SUM(wt.amount) AS total')
+            ->where('wt.wallet = :wallet')
+            ->setParameter('wallet', $wallet)
+            ->groupBy('wt.source, wt.type')
+            ->getQuery()
+            ->getArrayResult();
+    }
+ 
+    /**
+     * Ledger paginé d'un wallet avec filtres optionnels.
+     *
+     * @return array{items: WalletTransaction[], total: int}
+     */
+    public function findLedgerPage(
+        Wallet $wallet,
+        int $page,
+        int $perPage,
+        ?string $source = null,
+        ?string $type = null,
+        ?DateTimeInterface $from = null,
+        ?DateTimeInterface $to = null
+    ): array {
+        $apply = function ($qb) use ($wallet, $source, $type, $from, $to) {
+            $qb->where('wt.wallet = :wallet')->setParameter('wallet', $wallet);
+            if ($source) {
+                $qb->andWhere('wt.source = :source')->setParameter('source', $source);
+            }
+            if ($type) {
+                $qb->andWhere('wt.type = :type')->setParameter('type', $type);
+            }
+            if ($from) {
+                $qb->andWhere('wt.createdAt >= :from')->setParameter('from', $from);
+            }
+            if ($to) {
+                $qb->andWhere('wt.createdAt <= :to')->setParameter('to', $to);
+            }
+            return $qb;
+        };
+ 
+        $total = (int) $apply($this->createQueryBuilder('wt')->select('COUNT(wt.id)'))
+            ->getQuery()
+            ->getSingleScalarResult();
+ 
+        $items = $apply($this->createQueryBuilder('wt')
+                ->leftJoin('wt.admin', 'a')->addSelect('a'))
+            ->orderBy('wt.createdAt', 'DESC')
+            ->addOrderBy('wt.id', 'DESC')
+            ->setFirstResult(($page - 1) * $perPage)
+            ->setMaxResults($perPage)
+            ->getQuery()
+            ->getResult();
+ 
+        return ['items' => $items, 'total' => $total];
+    }
 }

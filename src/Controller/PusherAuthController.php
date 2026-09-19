@@ -65,6 +65,11 @@ class PusherAuthController extends AbstractController
             return true;
         }
 
+        if ($channelName === 'private-admin-dashboard') {
+            // Seul les admins peuvent s'abonner au canal admin-dashboard
+            return $this->isGranted('ROLE_ADMIN');
+        }
+
         if (str_starts_with($channelName, 'private-agency-')) {
             if ($this->isGranted('ROLE_ADMIN')) {
                 return true;

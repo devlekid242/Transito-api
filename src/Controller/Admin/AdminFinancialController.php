@@ -129,7 +129,8 @@ class AdminFinancialController extends AbstractController
         $rows = [
             ['type', 'available', 'blocked', 'reserved', 'total'],
             ['platform', $platform['available'], $platform['blocked'], $platform['reserved'], bcadd(bcadd($platform['available'], $platform['blocked'], 2), $platform['reserved'], 2)],
-            ['agencies',
+            [
+                'agencies',
                 $this->walletRepository->getTotalAvailableBalance(),
                 $this->walletRepository->getTotalBlockedBalance(),
                 $this->walletRepository->getTotalReservedBalance(),
@@ -143,7 +144,7 @@ class AdminFinancialController extends AbstractController
 
         $csv = '';
         foreach ($rows as $row) {
-            $csv .= implode(',', array_map(static fn($v) => '"'.str_replace('"', '""', (string) $v).'"', $row))."\r\n";
+            $csv .= implode(',', array_map(static fn($v) => '"' . str_replace('"', '""', (string) $v) . '"', $row)) . "\r\n";
         }
 
         return new Response($csv, 200, [
@@ -158,9 +159,18 @@ class AdminFinancialController extends AbstractController
         $result = $this->financialReconciliationService->reconcile();
 
         $rows = [[
-            'wallet_id', 'type', 'agency_id', 'agency_name', 'status',
-            'available', 'blocked', 'reserved', 'total',
-            'last_transaction_id', 'snapshot_complete', 'issues'
+            'wallet_id',
+            'type',
+            'agency_id',
+            'agency_name',
+            'status',
+            'available',
+            'blocked',
+            'reserved',
+            'total',
+            'last_transaction_id',
+            'snapshot_complete',
+            'issues'
         ]];
 
         foreach ($result['wallets'] as $wallet) {
@@ -531,6 +541,8 @@ class AdminFinancialController extends AbstractController
         $search = $request->query->get('search');
         $page = max(1, (int) $request->query->get('page', 1));
         $perPage = max(1, (int) $request->query->get('per_page', 50));
+        $sortBy = $request->query->get('sort_by', 'date');
+        $sortOrder = strtolower($request->query->get('sort_order', 'desc')) === 'asc' ? 'asc' : 'desc';
 
         $all = [];
 
@@ -556,8 +568,19 @@ class AdminFinancialController extends AbstractController
             $all = array_values(array_filter($all, static fn(array $tx) => $tx['status'] === $status));
         }
 
-        // Tri par date d'initiation décroissante (la plus récente en premier)
-        usort($all, static fn(array $a, array $b) => strcmp((string) $b['initiatedAt'], (string) $a['initiatedAt']));
+        // Tri par date ou montant selon les paramètres (par défaut: date décroissante)
+        usort($all, static function (array $a, array $b) use ($sortBy, $sortOrder) {
+            $cmp = match ($sortBy) {
+                'amount' => ((float) ($a['amount'] ?? 0)) <=> ((float) ($b['amount'] ?? 0)),
+                'feeAmount' => ((float) ($a['feeAmount'] ?? 0)) <=> ((float) ($b['feeAmount'] ?? 0)),
+                default => strcmp(
+                    (string) ($a['initiatedAt'] ?? $a['date'] ?? ''),
+                    (string) ($b['initiatedAt'] ?? $b['date'] ?? '')
+                ),
+            };
+
+            return $sortOrder === 'asc' ? $cmp : -$cmp;
+        });
 
         $total = count($all);
         $offset = ($page - 1) * $perPage;
