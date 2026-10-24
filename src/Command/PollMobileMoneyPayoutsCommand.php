@@ -3,10 +3,10 @@
 namespace App\Command;
 
 use App\Entity\JobRun;
-use App\Entity\PayoutTransaction;
+use App\Repository\PayoutTransactionRepository;
 use App\Service\JobReportRecorder;
 use App\Service\PayoutService;
-use Doctrine\ORM\EntityManagerInterface;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
@@ -26,9 +26,11 @@ use Symfony\Component\Console\Output\OutputInterface;
 class PollMobileMoneyPayoutsCommand extends Command
 {
     public function __construct(
-        private readonly EntityManagerInterface $em,
+        private readonly PayoutTransactionRepository $payoutRepository,
         private readonly PayoutService $payoutService,
         private readonly JobReportRecorder $recorder,
+        private readonly LoggerInterface $logger,
+        private readonly int $stalePendingMinutes,
     ) {
         parent::__construct();
     }
@@ -49,14 +51,13 @@ class PollMobileMoneyPayoutsCommand extends Command
         $issues = [];
 
         do {
-            $pending = $this->em->getRepository(PayoutTransaction::class)->findBy(['status' => PayoutTransaction::STATUS_PENDING]);
+            $pending = $this->payoutRepository->findPendingPayouts();
 
             if (!$pending) {
                 $output->writeln('<comment>Aucun décaissement PENDING.</comment>');
             }
 
             foreach ($pending as $payout) {
-                /** @var PayoutTransaction $payout */
                 $checked++;
 
                 // NOTE : ce try/catch est nouveau par rapport à la version précédente, qui
@@ -72,7 +73,22 @@ class PollMobileMoneyPayoutsCommand extends Command
                         'message' => $e->getMessage(),
                     ];
                     $output->writeln(sprintf('<error>[%s] échec de rafraîchissement: %s</error>', $payout->getReference(), $e->getMessage()));
-                    continue;
+                }
+
+                try {
+                    if ($this->payoutService->alertStalePending($payout, $this->stalePendingMinutes)) {
+                        $output->writeln(sprintf('<comment>[%s] alerte admin envoyée: décaissement PENDING ancien.</comment>', $payout->getReference()));
+                    }
+                } catch (\Throwable $e) {
+                    $issues[] = [
+                        'code' => 'PAYOUT_STALE_ALERT_FAILED',
+                        'reference' => $payout->getReference(),
+                        'message' => $e->getMessage(),
+                    ];
+                    $this->logger->error('Échec de notification pour un décaissement PENDING ancien.', [
+                        'payoutId' => $payout->getId(),
+                        'error' => $e->getMessage(),
+                    ]);
                 }
 
                 $output->writeln(sprintf(

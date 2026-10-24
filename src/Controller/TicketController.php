@@ -4,6 +4,7 @@ namespace App\Controller;
 
 use App\Entity\Agent;
 use App\Entity\Notification;
+use App\Entity\Reservation;
 use App\Entity\Ticket;
 use Doctrine\ORM\EntityManagerInterface;
 use App\Service\DomainStateTransitionService;
@@ -54,6 +55,15 @@ class TicketController extends AbstractController
         $body = json_decode($request->getContent(), true) ?? [];
         $qrCodeToken = trim((string)($body['qrCodeToken'] ?? ''));
         $ticketCode = trim((string)($body['ticketCode'] ?? ''));
+        $expectedTripId = $this->parseExpectedTripId($body['tripId'] ?? $body['trip_id'] ?? null);
+
+        if ($expectedTripId === null) {
+            return new JsonResponse([
+                'success' => false,
+                'boardingStatus' => 'TRIP_REQUIRED',
+                'message' => 'Le trajet attendu est obligatoire pour valider ce billet.',
+            ], 400);
+        }
 
         if ($qrCodeToken === '' && $ticketCode === '') {
             return new JsonResponse([
@@ -72,20 +82,32 @@ class TicketController extends AbstractController
             ], 404);
         }
 
-        if ($deny = $this->denyIfOutsideAgentAgency($ticket, $agent)) {
-            return $deny;
-        }
-
-        // Verrouille le billet avant toute décision d'embarquement : deux agents
-        // ne peuvent pas valider simultanément le même billet.
+        // Le verrou de réservation suit le même ordre que les chemins de
+        // paiement/expiration; le verrou de billet sérialise les scans.
         $this->em->beginTransaction();
         try {
+            $reservationId = $ticket->getReservation()?->getId();
+            $reservation = $reservationId === null
+                ? null
+                : $this->em->getRepository(Reservation::class)->find($reservationId, LockMode::PESSIMISTIC_WRITE);
+            if (!$reservation) {
+                $this->em->rollback();
+                return new JsonResponse([
+                    'success' => false,
+                    'boardingStatus' => 'NOT_FOUND',
+                    'message' => 'La réservation associée au billet est introuvable.',
+                ], 404);
+            }
+            $this->em->refresh($reservation);
+
             $ticket = $this->em->getRepository(Ticket::class)->createQueryBuilder('t')
                 ->andWhere('t.id = :id')
                 ->setParameter('id', $ticket->getId())
                 ->getQuery()
                 ->setLockMode(LockMode::PESSIMISTIC_WRITE)
                 ->getSingleResult();
+            $this->em->refresh($ticket);
+            $ticket->setReservation($reservation);
         } catch (\Throwable $e) {
             if ($this->em->getConnection()->isTransactionActive()) {
                 $this->em->rollback();
@@ -93,27 +115,7 @@ class TicketController extends AbstractController
             throw $e;
         }
 
-        if ($ticket->getStatus() === 'annule') {
-            $this->em->rollback();
-            return new JsonResponse([
-                'success' => false,
-                'boardingStatus' => 'CANCELLED',
-                'message' => "Ce billet a été annulé et n'est plus valide.",
-            ], 400);
-        }
-        if ($ticket->getStatus() === 'embarque') {
-            $this->em->rollback();
-            return new JsonResponse(array_merge($this->mapTicket($ticket), [
-                'success' => false,
-                'boardingStatus' => 'ALREADY_BOARDED',
-                'message' => 'Ce billet a déjà été validé.',
-            ]), 409);
-        }
-
-        // Sécurité manquante jusqu'ici : rien n'empêchait de valider un billet
-        // n'importe quel jour. Un billet ne doit être embarquable que le jour
-        // exact du voyage (ni avant, ni après).
-        if ($deny = $this->denyIfNotTravelDay($ticket)) {
+        if ($deny = $this->denyIfNotBoardable($ticket, $agent, $expectedTripId)) {
             $this->em->rollback();
             return $deny;
         }
@@ -168,40 +170,65 @@ class TicketController extends AbstractController
      * l'agent vient de la session, jamais du corps de la requête.
      */
     #[Route('/api/tickets/{id}/validate', name: 'validate_ticket_by_id', methods: ['PATCH'])]
-    public function validateById(int $id): JsonResponse
+    public function validateById(int $id, Request $request): JsonResponse
     {
         $agent = $this->resolveAuthenticatedAgent();
         if ($agent instanceof JsonResponse) {
             return $agent;
         }
 
+        $body = json_decode($request->getContent(), true) ?? [];
+        $expectedTripId = $this->parseExpectedTripId(
+            $request->query->get('trip_id')
+                ?? $request->query->get('tripId')
+                ?? ($body['tripId'] ?? $body['trip_id'] ?? null)
+        );
+        if ($expectedTripId === null) {
+            return new JsonResponse([
+                'success' => false,
+                'boardingStatus' => 'TRIP_REQUIRED',
+                'message' => 'Le trajet attendu est obligatoire pour valider ce billet.',
+            ], 400);
+        }
+
         $this->em->beginTransaction();
-        $ticket = $this->em->getRepository(Ticket::class)->createQueryBuilder('t')
-            ->andWhere('t.id = :id')
-            ->setParameter('id', $id)
-            ->getQuery()
-            ->setLockMode(LockMode::PESSIMISTIC_WRITE)
-            ->getOneOrNullResult();
-        if (!$ticket) {
+        $unlockedTicket = $this->em->getRepository(Ticket::class)->find($id);
+        if (!$unlockedTicket) {
             $this->em->rollback();
             return new JsonResponse(['error' => 'Billet introuvable.'], 404);
         }
 
-        if ($deny = $this->denyIfOutsideAgentAgency($ticket, $agent)) {
-            $this->em->rollback();
-            return $deny;
+        try {
+            $reservationId = $unlockedTicket->getReservation()?->getId();
+            $reservation = $reservationId === null
+                ? null
+                : $this->em->getRepository(Reservation::class)->find($reservationId, LockMode::PESSIMISTIC_WRITE);
+            if (!$reservation) {
+                $this->em->rollback();
+                return new JsonResponse(['error' => 'La réservation associée au billet est introuvable.'], 404);
+            }
+            $this->em->refresh($reservation);
+
+            $ticket = $this->em->getRepository(Ticket::class)->createQueryBuilder('t')
+                ->andWhere('t.id = :id')
+                ->setParameter('id', $id)
+                ->getQuery()
+                ->setLockMode(LockMode::PESSIMISTIC_WRITE)
+                ->getOneOrNullResult();
+            if (!$ticket) {
+                $this->em->rollback();
+                return new JsonResponse(['error' => 'Billet introuvable.'], 404);
+            }
+            $this->em->refresh($ticket);
+            $ticket->setReservation($reservation);
+        } catch (\Throwable $e) {
+            if ($this->em->getConnection()->isTransactionActive()) {
+                $this->em->rollback();
+            }
+            throw $e;
         }
 
-        if ($ticket->getStatus() === 'annule') {
-             $this->em->rollback();
-            return new JsonResponse(['error' => "Ce billet a été annulé et n'est plus valide."], 400);
-        }
-        if ($ticket->getStatus() === 'embarque') {
-             $this->em->rollback();
-            return new JsonResponse(['error' => 'Ce billet a déjà été validé.'], 400);
-        }
-
-        if ($deny = $this->denyIfNotTravelDay($ticket)) {
+        if ($deny = $this->denyIfNotBoardable($ticket, $agent, $expectedTripId)) {
             $this->em->rollback();
             return $deny;
         }
@@ -377,9 +404,96 @@ class TicketController extends AbstractController
         if (!$ticketAgency || !$agentAgency || $ticketAgency->getId() !== $agentAgency->getId()) {
             return new JsonResponse([
                 'success' => false,
+                'boardingStatus' => 'WRONG_AGENCY',
                 'error' => "Ce billet n'appartient pas à votre agence.",
                 'message' => "Ce billet n'appartient pas à votre agence.",
             ], 403);
+        }
+
+        return null;
+    }
+
+    private function denyIfNotBoardable(Ticket $ticket, Agent $agent, int $expectedTripId): ?JsonResponse
+    {
+        if ($deny = $this->denyIfOutsideAgentAgency($ticket, $agent)) {
+            return $deny;
+        }
+
+        $trip = $ticket->getReservation()?->getTrip();
+        if ($trip?->getId() !== $expectedTripId) {
+            return new JsonResponse([
+                'success' => false,
+                'boardingStatus' => 'WRONG_TRIP',
+                'message' => 'Ce billet ne correspond pas au trajet sélectionné.',
+            ], 409);
+        }
+
+        if ($ticket->getStatus() === 'annule') {
+            return new JsonResponse([
+                'success' => false,
+                'boardingStatus' => 'CANCELLED',
+                'message' => "Ce billet a été annulé et n'est plus valide.",
+            ], 409);
+        }
+        if ($ticket->getStatus() === 'embarque') {
+            return new JsonResponse(array_merge($this->mapTicket($ticket), [
+                'success' => false,
+                'boardingStatus' => 'ALREADY_BOARDED',
+                'message' => 'Ce billet a déjà été validé.',
+            ]), 409);
+        }
+        if (in_array($ticket->getStatus(), ['expire', 'no_show'], true)) {
+            return new JsonResponse([
+                'success' => false,
+                'boardingStatus' => 'EXPIRED',
+                'message' => "Ce billet est expiré et ne peut plus être validé.",
+            ], 409);
+        }
+        if ($ticket->getStatus() !== 'en_attente') {
+            return new JsonResponse([
+                'success' => false,
+                'boardingStatus' => 'INVALID_TICKET_STATUS',
+                'message' => 'Le statut de ce billet ne permet pas sa validation.',
+            ], 409);
+        }
+
+        if ($deny = $this->denyIfNotTravelDay($ticket)) {
+            return $deny;
+        }
+
+        $reservation = $ticket->getReservation();
+        if (!$reservation || in_array($reservation->getPaymentStatus(), ['annule', 'rembourse'], true)) {
+            return new JsonResponse([
+                'success' => false,
+                'boardingStatus' => 'CANCELLED',
+                'message' => 'Cette réservation a été annulée ou remboursée.',
+            ], 409);
+        }
+        if ($reservation->isPaymentExpired() || $reservation->getPaymentStatus() === 'echoue') {
+            return new JsonResponse([
+                'success' => false,
+                'boardingStatus' => 'EXPIRED',
+                'message' => 'Le délai de paiement de cette réservation est expiré.',
+            ], 409);
+        }
+        if ($reservation->getPaymentStatus() !== 'paye' || !$this->walletService->hasConfirmedReservationPayment($reservation)) {
+            return new JsonResponse([
+                'success' => false,
+                'boardingStatus' => 'PAYMENT_NOT_CONFIRMED',
+                'message' => 'Ce billet ne peut pas être validé : aucun paiement SUCCESS du montant attendu n’est associé à cette réservation.',
+            ], 409);
+        }
+
+        return null;
+    }
+
+    private function parseExpectedTripId(mixed $value): ?int
+    {
+        if (is_int($value) && $value > 0) {
+            return $value;
+        }
+        if (is_string($value) && ctype_digit($value) && (int) $value > 0) {
+            return (int) $value;
         }
 
         return null;

@@ -20,7 +20,7 @@ class Admin
     #[Groups(['admin:read', 'admin:write'])]
     private ?int $id = null;
 
-    #[ORM\OneToOne(targetEntity: User::class, cascade: ['persist'])]
+    #[ORM\OneToOne(targetEntity: User::class, inversedBy: 'admin', cascade: ['persist'])]
     #[ORM\JoinColumn(name: 'user_id', referencedColumnName: 'id', nullable: false, onDelete: 'CASCADE', unique: true)]
     #[Assert\NotNull(message: "Un utilisateur est obligatoire.")]
     #[Groups(['admin:read', 'admin:write'])]

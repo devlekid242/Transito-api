@@ -13,6 +13,9 @@ use App\Repository\RegistrationTokenRepository;
 use App\Repository\AgentRepository;
 use App\Repository\AdminRepository;
 use App\Service\AdminNotificationService;
+use App\Service\Otp\OtpRequestLimiter;
+use App\Service\Otp\OtpSenderInterface;
+use App\Service\Otp\PhoneNumberNormalizer;
 use App\Service\RefreshTokenService;
 use App\Service\TwilioService;
 use Lexik\Bundle\JWTAuthenticationBundle\Services\JWTTokenManagerInterface;
@@ -153,16 +156,28 @@ class AuthController extends AbstractController
         UserRepository $userRepository,
         OtpChallengeRepository $otpRepository,
         EntityManagerInterface $em,
-        TwilioService $twilioService
+        OtpSenderInterface $otpSender,
+        OtpRequestLimiter $otpRequestLimiter,
+        PhoneNumberNormalizer $phoneNumberNormalizer
     ): JsonResponse {
         $payload = json_decode($request->getContent(), true);
         if (!is_array($payload)) {
             return $this->json(['message' => 'Payload JSON invalide.'], Response::HTTP_BAD_REQUEST);
         }
 
-        $phoneNumber = $this->normalizePhone($payload['phoneNumber'] ?? null);
+        $phoneNumber = $phoneNumberNormalizer->normalize(
+            is_string($payload['phoneNumber'] ?? null) ? $payload['phoneNumber'] : null
+        );
         if (!$phoneNumber) {
             return $this->json(['message' => 'Numéro de téléphone invalide.'], Response::HTTP_BAD_REQUEST);
+        }
+
+        $retryAfter = $otpRequestLimiter->consume($phoneNumber, $request->getClientIp());
+        if ($retryAfter !== null) {
+            return $this->json([
+                'message' => 'Trop de demandes de code. Veuillez réessayer plus tard.',
+                'retryAfter' => $retryAfter,
+            ], Response::HTTP_TOO_MANY_REQUESTS);
         }
 
         $user = $userRepository->findOneBy(['phoneNumber' => $phoneNumber]);
@@ -191,11 +206,7 @@ class AuthController extends AbstractController
         $em->persist($challenge);
         $em->flush();
 
-        // return $this->json($phoneNumber, Response::HTTP_BAD_REQUEST);
-
-        // $sent = $twilioService->sendWhatsApp($phoneNumber, sprintf('Votre code Transito est : %s. Il expire dans 5 minutes.', $code));
-        $tmp_phone = "+242065804642";
-        $sent = $twilioService->sendWhatsApp($tmp_phone, sprintf('Votre code Transito est : %s. Il expire dans 5 minutes.', $code));
+        $sent = $otpSender->send($phoneNumber, $code);
         if (!$sent) {
             $em->remove($challenge);
             $em->flush();
@@ -217,13 +228,16 @@ class AuthController extends AbstractController
         RegistrationTokenRepository $registrationTokenRepository,
         JWTTokenManagerInterface $jwtManager,
         RefreshTokenService $refreshTokenService,
-        EntityManagerInterface $em
+        EntityManagerInterface $em,
+        PhoneNumberNormalizer $phoneNumberNormalizer
     ): JsonResponse {
         $payload = json_decode($request->getContent(), true);
         if (!is_array($payload)) {
             return $this->json(['message' => 'Payload JSON invalide.'], Response::HTTP_BAD_REQUEST);
         }
-        $phoneNumber = $this->normalizePhone($payload['phoneNumber'] ?? null);
+        $phoneNumber = $phoneNumberNormalizer->normalize(
+            is_string($payload['phoneNumber'] ?? null) ? $payload['phoneNumber'] : null
+        );
         $code = trim((string) ($payload['code'] ?? ''));
         if (!$phoneNumber || !preg_match('/^\d{6}$/', $code)) {
             return $this->json(['message' => 'Numéro et code OTP sont requis.'], Response::HTTP_BAD_REQUEST);
@@ -463,7 +477,8 @@ class AuthController extends AbstractController
         EntityManagerInterface $em,
         JWTTokenManagerInterface $jwtManager,
         RefreshTokenService $refreshTokenService,
-        AdminNotificationService $adminNotificationService
+        AdminNotificationService $adminNotificationService,
+        PhoneNumberNormalizer $phoneNumberNormalizer
     ): JsonResponse {
         $payload = json_decode($request->getContent(), true);
         if (!is_array($payload)) {
@@ -481,6 +496,11 @@ class AuthController extends AbstractController
 
         if (!$fullName || !$phoneNumber || !$password) {
             return $this->json(['message' => 'fullName, phoneNumber et password sont requis.'], Response::HTTP_BAD_REQUEST);
+        }
+
+        $phoneNumber = $phoneNumberNormalizer->normalize(is_string($phoneNumber) ? $phoneNumber : null);
+        if ($phoneNumber === null) {
+            return $this->json(['message' => 'Numéro de téléphone invalide.'], Response::HTTP_BAD_REQUEST);
         }
 
         // Check if user already exists
@@ -629,53 +649,4 @@ class AuthController extends AbstractController
     }
 
 
-    /**
-     * Normalise un numéro de téléphone congolais en format E.164.
-     *
-     * Exemples acceptés :
-     * +242060000001
-     * 00242060000001
-     * 242060000001
-     * 060000001
-     * 060 000 001
-     *
-     * Retourne toujours +242XXXXXXXXX ou null si le numéro est invalide.
-     */
-    private function normalizePhone(?string $phoneNumber): ?string
-    {
-        if ($phoneNumber === null) {
-            return null;
-        }
-
-        $phone = trim($phoneNumber);
-
-        if ($phone === '') {
-            return null;
-        }
-
-        // Supprime les séparateurs courants.
-        $phone = preg_replace('/[\s().-]+/', '', $phone) ?? '';
-
-        // 00242XXXXXXXXX -> +242XXXXXXXXX
-        if (str_starts_with($phone, '00')) {
-            $phone = '+' . substr($phone, 2);
-        }
-
-        // 242XXXXXXXXX -> +242XXXXXXXXX
-        if (str_starts_with($phone, '242')) {
-            $phone = '+' . $phone;
-        }
-
-        // Format national : 0XXXXXXXX -> +242XXXXXXXXX
-        if (preg_match('/^0([0-9]{8})$/', $phone, $matches)) {
-            $phone = '+242' . $matches[1];
-        }
-
-        // Format final attendu.
-        if (!preg_match('/^\+242[0-9]{9}$/', $phone)) {
-            return null;
-        }
-
-        return $phone;
-    }
 }

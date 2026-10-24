@@ -6,6 +6,7 @@ use App\Entity\Wallet;
 use App\Entity\WalletTransaction;
 use App\Repository\WalletRepository;
 use App\Repository\WalletTransactionRepository;
+use App\Repository\RefundRequestRepository;
 use App\Security\AdminRoleVoter;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -45,6 +46,7 @@ class AdminPlatformWalletController extends AbstractController
     public function __construct(
         private WalletRepository $walletRepository,
         private WalletTransactionRepository $walletTransactionRepository,
+        private RefundRequestRepository $refundRequestRepository,
     ) {
     }
 
@@ -143,6 +145,7 @@ class AdminPlatformWalletController extends AbstractController
                     'adminDebits' => $adminDebits,
                     'collectionFeesMemo' => $collectionFeesMemo,
                     'collectionFeesMemoCount' => $count[WalletTransaction::SOURCE_MOMO_COLLECTION_FEE][WalletTransaction::TYPE_CREDIT] ?? 0,
+                    'lateRefundsPending' => $this->refundRequestRepository->getPendingLateRefundsAmount(),
                 ],
                 'reconciliation' => [
                     'ledgerBalance' => round($ledgerBalance, 2),

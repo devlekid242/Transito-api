@@ -220,7 +220,7 @@ final class MtnMomoGateway implements MobileMoneyGatewayInterface
                     $method,
                     $path,
                     $body !== '' ? $body : '(vide)'
-                ));
+                ), 0, null, $status);
             }
             $content = $response->getContent(false);
             return $content === '' ? [] : ($response->toArray(false) ?: []);

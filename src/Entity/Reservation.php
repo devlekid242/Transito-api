@@ -60,7 +60,7 @@ class Reservation
     #[Groups(['reservation:read', 'reservation:write'])]
     private ?User $user = null;
 
-    #[ORM\ManyToOne(targetEntity: Trip::class)]
+    #[ORM\ManyToOne(targetEntity: Trip::class, inversedBy: 'reservations')]
     #[ORM\JoinColumn(name: 'trip_id', referencedColumnName: 'id', nullable: false, onDelete: 'RESTRICT')]
     #[Assert\NotNull(message: "Le trajet est obligatoire.")]
     #[Groups(['reservation:read', 'reservation:write'])]
@@ -115,6 +115,9 @@ class Reservation
     #[Assert\Choice(choices: ['en_attente', 'paye', 'echoue', 'rembourse', 'annule', 'no_show'], message: "Statut de paiement invalide.")]
     #[Groups(['reservation:read', 'reservation:write'])]
     private string $paymentStatus = 'en_attente';
+
+    #[ORM\Column(name: 'payment_status_unknown', type: Types::BOOLEAN, options: ['default' => false])]
+    private bool $paymentStatusUnknown = false;
 
     #[ORM\Column(name: 'transaction_reference', length: 100, unique: true, nullable: true)]
     #[Groups(['reservation:read', 'reservation:write'])]
@@ -237,6 +240,17 @@ class Reservation
     public function setPaymentStatus(string $paymentStatus): static
     {
         $this->paymentStatus = $paymentStatus;
+        return $this;
+    }
+
+    public function isPaymentStatusUnknown(): bool
+    {
+        return $this->paymentStatusUnknown;
+    }
+
+    public function setPaymentStatusUnknown(bool $paymentStatusUnknown): static
+    {
+        $this->paymentStatusUnknown = $paymentStatusUnknown;
         return $this;
     }
 

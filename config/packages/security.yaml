@@ -46,6 +46,12 @@ security:
         - { path: ^/api$|^\/api\/docs, roles: PUBLIC_ACCESS }
         - { path: ^/api/contexts, roles: PUBLIC_ACCESS }
         - { path: ^/api/pusher/auth, roles: PUBLIC_ACCESS }
+        # Routes publiques pour le site vitrine et l'enrôlement partenaires
+        - { path: ^/api/faqs$, methods: [GET], roles: PUBLIC_ACCESS }
+        - { path: ^/api/cities$, methods: [GET], roles: PUBLIC_ACCESS }
+        - { path: ^/api/public/enrollment, roles: PUBLIC_ACCESS }
+        - { path: ^/api/public/site-config$, methods: [GET], roles: PUBLIC_ACCESS }
+        - { path: ^/api/public/contact$, methods: [POST], roles: PUBLIC_ACCESS }
         # NOUVEAU : toutes les routes admin exigent ROLE_ADMIN (ou un sous-rôle)
         - { path: ^/api/admin, roles: ROLE_ADMIN }
         - { path: ^/api, roles: IS_AUTHENTICATED_FULLY }

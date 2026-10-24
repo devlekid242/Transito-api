@@ -3,6 +3,7 @@
 namespace App\Service;
 
 use App\Entity\Agency;
+use App\Entity\PaymentLog;
 use App\Entity\RefundRequest;
 use App\Entity\Reservation;
 use App\Entity\Ticket;
@@ -102,6 +103,32 @@ class WalletService
 
         $netAmount = bcsub(bcsub($grossAmount, $platformFee, 2), $momoFee, 2);
         return bccomp($netAmount, '0.00', 2) === -1 ? '0.00' : $netAmount;
+    }
+
+    public function hasConfirmedReservationPayment(Reservation $reservation): bool
+    {
+        $totalAmount = $reservation->getTotalAmount();
+        if ($reservation->getPaymentStatus() !== 'paye' || $totalAmount === null) {
+            return false;
+        }
+
+        $paymentLogs = $this->em->getRepository(PaymentLog::class)->findBy([
+            'reservation' => $reservation,
+            'status' => 'SUCCESS',
+        ]);
+
+        foreach ($paymentLogs as $paymentLog) {
+            if (
+                $paymentLog->getAmount() !== null
+                && preg_match('/^\d+(?:\.\d{1,2})?$/', $paymentLog->getAmount())
+                && preg_match('/^\d+(?:\.\d{1,2})?$/', $totalAmount)
+                && bccomp($paymentLog->getAmount(), $totalAmount, 2) === 0
+            ) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -398,16 +425,43 @@ class WalletService
             return null;
         }
 
+        if (!$this->hasConfirmedReservationPayment($reservation)) {
+            throw new \RuntimeException('Un billet ne peut pas être embarqué sans paiement confirmé.');
+        }
+
         $trip = $reservation->getTrip();
         $agency = $trip?->getAgency();
         if (!$agency) {
             return null;
         }
 
-        $wallet = $this->getOrCreateWallet($agency);
+        $reservationCredits = $this->em->getRepository(WalletTransaction::class)->findBy([
+            'reservation' => $reservation,
+            'type' => WalletTransaction::TYPE_CREDIT,
+            'source' => WalletTransaction::SOURCE_RESERVATION_PAYMENT,
+        ]);
+        if (count($reservationCredits) !== 1) {
+            throw new \RuntimeException('Crédit bloqué introuvable ou ambigu pour cette réservation.');
+        }
+
+        /** @var WalletTransaction $reservationCredit */
+        $reservationCredit = $reservationCredits[0];
+        $wallet = $reservationCredit->getWallet();
+        if (!$wallet || $wallet->getAgency() !== $agency) {
+            throw new \RuntimeException('Le crédit de cette réservation est associé à un autre portefeuille.');
+        }
+
+        $creditAmount = $reservationCredit->getAmount();
+        if ($creditAmount === null || !preg_match('/^\d+(?:\.\d{1,2})?$/', $creditAmount) || bccomp($creditAmount, '0.00', 2) <= 0) {
+            throw new \RuntimeException('Le montant crédité pour cette réservation est invalide.');
+        }
+
+        // Le verrou du billet pris par TicketController sérialise les scans du
+        // même billet; le verrou wallet ci-dessous sérialise ceux de billets
+        // différents appartenant à la même agence.
         $wallet = $this->em->getRepository(Wallet::class)->find($wallet->getId(), LockMode::PESSIMISTIC_WRITE) ?? $wallet;
 
-        // Vérification d'idempotence pour ce billet précis via description/reservation/source
+        // Idempotence de la ligne de déblocage pour ce billet précis.
         $existingBoarding = $this->em->getRepository(WalletTransaction::class)->findOneBy([
             'reservation' => $reservation,
             'source' => WalletTransaction::SOURCE_TICKET_BOARDED,
@@ -417,16 +471,57 @@ class WalletService
             return $existingBoarding;
         }
 
-        // Le montant du billet est déterminé une seule fois lors de la
-        // confirmation du paiement. Cela évite les reliquats de 0.01 FCFA.
-        // /!\ Avant ce correctif, ce calcul dupliquait celui de
-        // creditForReservationPayment() avec le frais plateforme FIGÉ
-        // (self::PLATFORM_FEE, pas la valeur configurée) et SANS déduire le
-        // frais momo — un embarquement pouvait donc débloquer un montant
-        // différent de celui réellement crédité à l'agence au paiement.
-        $netReservationAmount = $this->computeReservationNetAmount($reservation);
+        $netReservationAmount = $this->money($creditAmount);
         $this->ensureTicketSettlementAmounts($reservation, $netReservationAmount);
-        $ticketNetAmount = $ticket->getSettlementAmount() ?? '0.00';
+        $ticketSettlement = $ticket->getSettlementAmount();
+        if ($ticketSettlement === null || !preg_match('/^\d+(?:\.\d{1,2})?$/', $ticketSettlement) || bccomp($ticketSettlement, '0.00', 2) <= 0) {
+            throw new \RuntimeException('Le montant de règlement de ce billet est invalide.');
+        }
+        $ticketNetAmount = $this->money($ticketSettlement);
+
+        $reservationTransactions = $this->em->getRepository(WalletTransaction::class)->findBy([
+            'reservation' => $reservation,
+            'wallet' => $wallet,
+        ]);
+        $reservationBlocked = '0.00';
+        foreach ($reservationTransactions as $transaction) {
+            $amount = $transaction->getAmount();
+            if ($amount === null || !preg_match('/^\d+(?:\.\d{1,2})?$/', $amount)) {
+                continue;
+            }
+
+            $amount = $this->money($amount);
+            if (
+                $transaction->getSource() === WalletTransaction::SOURCE_RESERVATION_PAYMENT
+                && $transaction->getType() === WalletTransaction::TYPE_CREDIT
+            ) {
+                $reservationBlocked = bcadd($reservationBlocked, $amount, 2);
+            } elseif (
+                $transaction->getSource() === WalletTransaction::SOURCE_RESCHEDULE_ADJUSTMENT
+                && $transaction->getType() === WalletTransaction::TYPE_CREDIT
+            ) {
+                $reservationBlocked = bcadd($reservationBlocked, $amount, 2);
+            } elseif (
+                in_array($transaction->getSource(), [
+                    WalletTransaction::SOURCE_TICKET_BOARDED,
+                    WalletTransaction::SOURCE_TICKET_NO_SHOW,
+                    WalletTransaction::SOURCE_REFUND,
+                    WalletTransaction::SOURCE_RESCHEDULE_ADJUSTMENT,
+                ], true)
+                && $transaction->getType() === WalletTransaction::TYPE_DEBIT
+            ) {
+                $reservationBlocked = bcsub($reservationBlocked, $amount, 2);
+            }
+        }
+
+        if (bccomp($reservationBlocked, $ticketNetAmount, 2) < 0) {
+            throw new \RuntimeException(sprintf(
+                'Fonds bloqués insuffisants pour la réservation #%d : %s FCFA restants, %s FCFA requis pour ce billet.',
+                $reservation->getId(),
+                $reservationBlocked,
+                $ticketNetAmount,
+            ));
+        }
 
         // 1. Débit du Solde Bloqué
         $currentBlocked = $wallet->getBlockedBalance();

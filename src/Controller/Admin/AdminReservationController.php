@@ -7,6 +7,7 @@ use Symfony\Component\Security\Http\Attribute\IsGranted;
 
 use App\Entity\Agency;
 use App\Entity\PaymentLog;
+use App\Entity\RefundRequest;
 use App\Entity\Reservation;
 use App\Entity\Ticket;
 use App\Entity\Trip;
@@ -19,6 +20,12 @@ use App\Repository\TripRepository;
 use App\Repository\UserRepository;
 use App\Service\DomainStateTransitionService;
 use App\Service\AdminNotificationService;
+use App\Service\AuditLoggerInterface;
+use App\Service\MobileMoney\MobileMoneyException;
+use App\Service\MobileMoney\MobileMoneyGatewayFactory;
+use App\Service\PaymentSettlementService;
+use App\Service\WalletService;
+use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -47,6 +54,9 @@ class AdminReservationController extends AbstractController
         private DomainStateTransitionService $stateTransitions,
         private AdminNotificationService $adminNotificationService,
         private \App\Service\SidebarBadgeBroadcastService $badgeBroadcastService,
+        private MobileMoneyGatewayFactory $mobileMoneyGatewayFactory,
+        private PaymentSettlementService $paymentSettlementService,
+        private AuditLoggerInterface $auditLogger,
     ) {}
 
     /**
@@ -314,15 +324,6 @@ class AdminReservationController extends AbstractController
             $this->em->persist($ticket);
         }
 
-        // Handle payment linking
-        $existingPaymentLogId = $data['existingPaymentLogId'] ?? null;
-        if ($existingPaymentLogId) {
-            $existingPaymentLog = $this->paymentLogRepository->find($existingPaymentLogId);
-            if ($existingPaymentLog && !$existingPaymentLog->getReservation()) {
-                $this->linkPaymentToReservation($existingPaymentLog, $reservation, $data);
-            }
-        }
-
         $this->em->flush();
 
         // 👈 Notifier les admins de la création d'une réservation par un admin
@@ -362,25 +363,94 @@ class AdminReservationController extends AbstractController
         }
 
         $data = json_decode($request->getContent(), true);
-
-        // Update fields if provided
-        if (isset($data['paymentMethod'])) {
-            $reservation->setPaymentMethod($this->normalizePaymentMethod($data['paymentMethod']));
+        if (!is_array($data)) {
+            return $this->json(['success' => false, 'message' => 'Payload JSON invalide.'], Response::HTTP_BAD_REQUEST);
         }
 
-        if (isset($data['totalAmount'])) {
-            $reservation->setTotalAmount(number_format($data['totalAmount'], 2, '.', ''));
-        }
-
-        if (isset($data['paymentStatus'])) {
-            $this->stateTransitions->transitionReservationPayment($reservation, (string) $data['paymentStatus']);
-        }
-
-        if (isset($data['tripId'])) {
-            $trip = $this->tripRepository->find($data['tripId']);
-            if ($trip) {
-                $reservation->setTrip($trip);
+        foreach (['paymentStatus', 'payment_status', 'reservationStatus', 'reservation_status', 'status'] as $statusField) {
+            if (array_key_exists($statusField, $data)) {
+                $submittedStatus = $this->normalizePaymentStatus((string) $data[$statusField]);
+                $currentStatus = $this->normalizePaymentStatus($reservation->getPaymentStatus());
+                if ($submittedStatus !== $currentStatus) {
+                    return $this->json([
+                        'success' => false,
+                        'message' => 'Le statut d’une réservation ne peut être modifié que par un parcours dédié.',
+                    ], Response::HTTP_CONFLICT);
+                }
             }
+        }
+
+        $forbiddenFields = array_intersect(
+            ['paymentMethod', 'totalAmount', 'tripId', 'existingPaymentLogId'],
+            array_keys($data),
+        );
+        if ($forbiddenFields !== []) {
+            return $this->json([
+                'success' => false,
+                'message' => 'Les champs financiers et le trajet ne peuvent être modifiés par cette route.',
+            ], Response::HTTP_CONFLICT);
+        }
+
+        if (array_key_exists('notes', $data)) {
+            return $this->json([
+                'success' => false,
+                'message' => 'Les notes ne sont pas prises en charge par le modèle de réservation actuel.',
+            ], Response::HTTP_BAD_REQUEST);
+        }
+
+        $passengerFields = ['passengerName', 'passengerPhone', 'passengerCni'];
+        $topLevelPassengerData = array_intersect_key($data, array_flip($passengerFields));
+        $topLevelTicket = null;
+        if ($topLevelPassengerData !== []) {
+            $tickets = $reservation->getTickets();
+            if ($tickets->count() !== 1) {
+                return $this->json([
+                    'success' => false,
+                    'message' => 'Pour plusieurs passagers, fournissez les informations par billet.',
+                ], Response::HTTP_BAD_REQUEST);
+            }
+            $topLevelTicket = $tickets->first();
+        }
+
+        $ticketUpdates = [];
+        if (array_key_exists('tickets', $data)) {
+            if (!is_array($data['tickets'])) {
+                return $this->json(['success' => false, 'message' => 'La liste des billets est invalide.'], Response::HTTP_BAD_REQUEST);
+            }
+            foreach ($data['tickets'] as $ticketData) {
+                if (!is_array($ticketData) || !isset($ticketData['id'])) {
+                    return $this->json(['success' => false, 'message' => 'Chaque billet doit comporter un identifiant.'], Response::HTTP_BAD_REQUEST);
+                }
+                $ticket = null;
+                foreach ($reservation->getTickets() as $reservationTicket) {
+                    if ($reservationTicket->getId() === (int) $ticketData['id']) {
+                        $ticket = $reservationTicket;
+                        break;
+                    }
+                }
+                if (!$ticket) {
+                    return $this->json(['success' => false, 'message' => 'Billet introuvable pour cette réservation.'], Response::HTTP_BAD_REQUEST);
+                }
+                foreach (['status', 'ticketStatus'] as $ticketStatusField) {
+                    if (
+                        array_key_exists($ticketStatusField, $ticketData)
+                        && $this->normalizeTicketStatus((string) $ticketData[$ticketStatusField]) !== $this->normalizeTicketStatus($ticket->getStatus())
+                    ) {
+                        return $this->json([
+                            'success' => false,
+                            'message' => 'Le statut d’un billet ne peut être modifié que par un parcours dédié.',
+                        ], Response::HTTP_CONFLICT);
+                    }
+                }
+                $ticketUpdates[] = [$ticket, array_intersect_key($ticketData, array_flip($passengerFields))];
+            }
+        }
+
+        if ($topLevelTicket !== null) {
+            $this->updateTicketPassengerDetails($topLevelTicket, $topLevelPassengerData);
+        }
+        foreach ($ticketUpdates as [$ticket, $passengerData]) {
+            $this->updateTicketPassengerDetails($ticket, $passengerData);
         }
 
         $this->em->flush();
@@ -388,13 +458,9 @@ class AdminReservationController extends AbstractController
         // 👈 Notifier les admins de la modification d'une réservation
         $this->adminNotificationService->notifyEvent(
             'Réservation mise à jour',
-            sprintf(
-                'La réservation #%d a été mise à jour. Nouveau statut: %s.',
-                $reservation->getId(),
-                $data['paymentStatus'] ?? $reservation->getPaymentStatus() ?? 'N/A'
-            ),
+            sprintf('Les informations passager de la réservation #%d ont été mises à jour.', $reservation->getId()),
             'RESERVATION_UPDATED',
-            ['reservationId' => $reservation->getId(), 'paymentStatus' => $reservation->getPaymentStatus()]
+            ['reservationId' => $reservation->getId()]
         );
 
         return $this->json([
@@ -404,8 +470,151 @@ class AdminReservationController extends AbstractController
         ]);
     }
 
+    #[Route('/{id}/verify-payment', name: 'api_admin_reservations_verify_payment', requirements: ['id' => '\d+'], methods: ['POST'])]
+    #[IsGranted(AdminRoleVoter::SUPER)]
+    public function verifyPayment(int $id): JsonResponse
+    {
+        $reservation = $this->reservationRepository->find($id);
+        if (!$reservation) {
+            return $this->json(['success' => false, 'message' => 'Réservation introuvable.'], Response::HTTP_NOT_FOUND);
+        }
+
+        $paymentLogs = $this->paymentLogRepository->findBy(['reservation' => $reservation], ['createdAt' => 'DESC']);
+        $paymentLog = null;
+        foreach ($paymentLogs as $candidate) {
+            if (in_array($candidate->getStatus(), ['PENDING', 'FAILED'], true)) {
+                $paymentLog = $candidate;
+                break;
+            }
+        }
+
+        if (!$paymentLog) {
+            foreach ($paymentLogs as $candidate) {
+                if (in_array($candidate->getStatus(), ['SUCCESS', 'REFUND_PENDING', 'DUPLICATE'], true)) {
+                    $this->auditLogger->record(
+                        'ADMIN_PAYMENT_VERIFICATION',
+                        'Reservation',
+                        (string) $id,
+                        null,
+                        ['result' => 'already_settled', 'paymentLogId' => $candidate->getId()],
+                    );
+                    $this->em->flush();
+
+                    return $this->json([
+                        'success' => true,
+                        'data' => ['status' => $candidate->getStatus(), 'idempotent' => true],
+                    ]);
+                }
+            }
+
+            $this->auditLogger->record(
+                'ADMIN_PAYMENT_VERIFICATION',
+                'Reservation',
+                (string) $id,
+                null,
+                ['result' => 'payment_log_not_found'],
+            );
+            $this->em->flush();
+
+            return $this->json([
+                'success' => false,
+                'message' => 'Aucun journal de paiement vérifiable n’est lié à cette réservation.',
+            ], Response::HTTP_CONFLICT);
+        }
+
+        $reference = $paymentLog->getReference();
+        $operator = $paymentLog->getOperator();
+        if (!$reference || !$operator || !$paymentLog->getAmount()) {
+            $this->auditLogger->record(
+                'ADMIN_PAYMENT_VERIFICATION',
+                'PaymentLog',
+                (string) $paymentLog->getId(),
+                null,
+                ['result' => 'payment_log_incomplete', 'reservationId' => $id],
+            );
+            $this->em->flush();
+
+            return $this->json([
+                'success' => false,
+                'message' => 'Le journal de paiement ne contient pas les références requises pour une vérification fournisseur.',
+            ], Response::HTTP_CONFLICT);
+        }
+
+        try {
+            $providerStatus = $this->mobileMoneyGatewayFactory
+                ->get($operator)
+                ->getCollectionStatus($reference);
+        } catch (MobileMoneyException) {
+            $this->auditLogger->record(
+                'ADMIN_PAYMENT_VERIFICATION',
+                'PaymentLog',
+                (string) $paymentLog->getId(),
+                ['status' => $paymentLog->getStatus()],
+                ['result' => 'provider_error', 'reservationId' => $id],
+            );
+            $this->em->flush();
+
+            return $this->json([
+                'success' => false,
+                'message' => 'Le fournisseur n’a pas pu confirmer le statut. Le paiement reste à vérifier.',
+            ], Response::HTTP_BAD_GATEWAY);
+        }
+
+        $checkedAt = new \DateTimeImmutable();
+        $statusBefore = $paymentLog->getStatus();
+        $rawResponse = json_encode([
+            'source' => 'admin_provider_verification',
+            'observedAt' => $checkedAt->format(\DateTimeInterface::ATOM),
+            'providerResponse' => $providerStatus->rawResponse,
+        ], JSON_THROW_ON_ERROR);
+
+        try {
+            $settlement = $this->paymentSettlementService->process(
+                $paymentLog,
+                $providerStatus->status,
+                $providerStatus->providerReference,
+                (string) $paymentLog->getAmount(),
+                $this->reportedPaidAt($providerStatus) ?? $checkedAt,
+                $rawResponse,
+            );
+        } catch (\RuntimeException) {
+            $this->auditLogger->record(
+                'ADMIN_PAYMENT_VERIFICATION',
+                'PaymentLog',
+                (string) $paymentLog->getId(),
+                ['status' => $statusBefore],
+                ['result' => 'settlement_error', 'providerStatus' => $providerStatus->status, 'reservationId' => $id],
+            );
+            $this->em->flush();
+
+            return $this->json([
+                'success' => false,
+                'message' => 'Le résultat fournisseur n’a pas pu être enregistré. Le paiement nécessite une vérification.',
+            ], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+
+        $this->auditLogger->record(
+            'ADMIN_PAYMENT_VERIFICATION',
+            'PaymentLog',
+            (string) $paymentLog->getId(),
+            ['status' => $statusBefore],
+            [
+                'result' => $settlement['status'],
+                'providerStatus' => $providerStatus->status,
+                'reservationId' => $id,
+                'checkedAt' => $checkedAt->format(\DateTimeInterface::ATOM),
+            ],
+        );
+        $this->em->flush();
+
+        return $this->json([
+            'success' => true,
+            'data' => ['status' => $settlement['status'], 'idempotent' => $settlement['idempotent'] ?? false],
+        ]);
+    }
+
     /**
-     * Cancel a reservation with optional refund.
+     * Cancel a reservation and queue a refund when it was paid.
      */
     #[Route('/{id}/cancel', name: 'api_admin_reservations_cancel', methods: ['PUT', 'PATCH'])]
     public function cancel(int $id, Request $request): JsonResponse
@@ -414,7 +623,7 @@ class AdminReservationController extends AbstractController
         $connection->beginTransaction();
 
         try {
-            $reservation = $this->reservationRepository->find($id);
+            $reservation = $this->reservationRepository->find($id, LockMode::PESSIMISTIC_WRITE);
 
             if (!$reservation) {
                 $connection->rollBack();
@@ -425,55 +634,131 @@ class AdminReservationController extends AbstractController
             }
 
             $data = json_decode($request->getContent(), true);
-            $reason = $data['reason'] ?? 'Annulation administrative';
-            $refund = $data['refund'] ?? false;
+            if (!is_array($data)) {
+                $connection->rollBack();
+                return $this->json(['success' => false, 'message' => 'Payload JSON invalide.'], Response::HTTP_BAD_REQUEST);
+            }
+            $reasonValue = $data['reason'] ?? '';
+            if (!is_string($reasonValue)) {
+                $connection->rollBack();
+                return $this->json(['success' => false, 'message' => 'La raison doit être une chaîne de caractères.'], Response::HTTP_BAD_REQUEST);
+            }
+            $reason = trim($reasonValue) ?: 'Annulation administrative';
+            $admin = $this->getUser();
+            if (!$admin instanceof User) {
+                $connection->rollBack();
+                return $this->json(['success' => false, 'message' => 'Authentification requise.'], Response::HTTP_UNAUTHORIZED);
+            }
 
             // Check if cancellation is allowed
             if (!$this->canCancel($reservation)) {
+                $connection->rollBack();
                 return $this->json([
                     'success' => false,
                     'message' => 'Impossible d\'annuler cette réservation (déjà terminée ou annulée)',
-                ], 400);
+                ], Response::HTTP_CONFLICT);
             }
 
-            // Store original payment status BEFORE updating it, so we can check if refund is needed
             $wasPaid = $reservation->getPaymentStatus() === 'paye';
+            $tickets = $reservation->getTickets();
+            foreach ($tickets as $ticket) {
+                if (in_array($ticket->getStatus(), ['embarque', 'no_show'], true)) {
+                    $connection->rollBack();
+                    return $this->json([
+                        'success' => false,
+                        'message' => 'Une réservation avec un billet embarqué ou clôturé comme no-show ne peut pas être annulée.',
+                    ], Response::HTTP_CONFLICT);
+                }
+            }
+            $trip = $reservation->getTrip();
+            $lockedTrip = $trip ? $this->tripRepository->find($trip->getId(), LockMode::PESSIMISTIC_WRITE) : null;
+            if (!$trip || !$lockedTrip) {
+                $connection->rollBack();
+                return $this->json([
+                    'success' => false,
+                    'message' => 'Le trajet lié à cette réservation est introuvable.',
+                ], Response::HTTP_CONFLICT);
+            }
+            if ($wasPaid && !$lockedTrip->getAgency()) {
+                $connection->rollBack();
+                return $this->json([
+                    'success' => false,
+                    'message' => 'Impossible de créer une demande de remboursement sans agence liée à la réservation.',
+                ], Response::HTTP_CONFLICT);
+            }
 
-            // Update reservation status
             $this->stateTransitions->transitionReservationPayment($reservation, 'annule');
 
-            // Update all tickets
-            foreach ($reservation->getTickets() as $ticket) {
+            $pendingSeatCount = 0;
+            foreach ($tickets as $ticket) {
+                if ($ticket->getStatus() === 'en_attente') {
+                    ++$pendingSeatCount;
+                }
                 $this->stateTransitions->transitionTicket($ticket, 'annule');
-                // 👈 SÉCURITÉ : invalider le jeton QR pour empêcher toute réutilisation malveillante
                 $ticket->setQrCodeToken(null);
+                $this->em->persist($ticket);
             }
 
-            // Handle refund if requested and payment was made
-            if ($refund && $wasPaid) {
-                $this->processRefund($reservation, $reason);
+            if ($lockedTrip) {
+                $lockedTrip->setSeatsReserved(max(0, $lockedTrip->getSeatsReserved() - $pendingSeatCount));
+                $this->em->persist($lockedTrip);
             }
 
+            if ($wasPaid) {
+                $refundAmount = bcsub(
+                    (string) $reservation->getTotalAmount(),
+                    number_format(WalletService::PLATFORM_FEE, 2, '.', ''),
+                    2,
+                );
+                if (bccomp($refundAmount, '0.00', 2) < 0) {
+                    $refundAmount = '0.00';
+                }
+                $paymentLog = (new PaymentLog())
+                    ->setReservation($reservation)
+                    ->setAmount($refundAmount)
+                    ->setOperator($reservation->getPaymentMethod() ?? 'N/A')
+                    ->setReference(\App\Service\MobileMoney\Uuid4Generator::generate())
+                    ->setStatus('REFUND_PENDING')
+                    ->setRawResponse(json_encode([
+                        'type' => 'refund_request',
+                        'reason' => $reason,
+                        'requested_at' => (new \DateTimeImmutable())->format(\DateTimeInterface::ATOM),
+                        'requested_by_user_id' => $admin->getId(),
+                        'original_transaction_reference' => $reservation->getTransactionReference(),
+                    ], JSON_THROW_ON_ERROR));
+                $refundRequest = (new RefundRequest())
+                    ->setAgency($trip?->getAgency())
+                    ->setReservation($reservation)
+                    ->setPaymentLog($paymentLog)
+                    ->setRequestedBy($admin)
+                    ->setRequestedAmount($refundAmount)
+                    ->setReason($reason);
+                $this->em->persist($paymentLog);
+                $this->em->persist($refundRequest);
+            }
+
+            $this->em->persist($reservation);
             $this->em->flush();
             $connection->commit();
-
-            // Notifier les admins de l'annulation
-            $this->adminNotificationService->notifyEvent(
-                'Réservation annulée',
-                sprintf('La réservation #%d a été annulée par un administrateur', $reservation->getId()),
-                'RESERVATION_CANCELLED',
-                ['reservationId' => $reservation->getId(), 'reason' => $reason]
-            );
-
-            return $this->json([
-                'success' => true,
-                'message' => 'Réservation annulée avec succès',
-                'data' => $this->normalizeReservationDetail($reservation),
-            ]);
         } catch (\Throwable $e) {
-            $connection->rollBack();
+            if ($connection->isTransactionActive()) {
+                $connection->rollBack();
+            }
             throw $e;
         }
+
+        $this->adminNotificationService->notifyEvent(
+            'Réservation annulée',
+            sprintf('La réservation #%d a été annulée par un administrateur', $reservation->getId()),
+            'RESERVATION_CANCELLED',
+            ['reservationId' => $reservation->getId(), 'reason' => $reason]
+        );
+
+        return $this->json([
+            'success' => true,
+            'message' => 'Réservation annulée avec succès',
+            'data' => $this->normalizeReservationDetail($reservation),
+        ]);
     }
 
     /**
@@ -829,41 +1114,18 @@ class AdminReservationController extends AbstractController
         ];
     }
 
-    /**
-     * Link existing payment log to reservation.
-     */
-    private function linkPaymentToReservation(PaymentLog $paymentLog, Reservation $reservation, array $data): void
+    private function updateTicketPassengerDetails(Ticket $ticket, array $data): void
     {
-        $paymentLog->setReservation($reservation);
-        $paymentLog->setStatus('SUCCESS');
-
-        // Update reservation payment info
-        $this->stateTransitions->transitionReservationPayment($reservation, 'paye');
-        $reservation->setPaymentMethod($paymentLog->getOperator());
-
-        if (!$reservation->getTransactionReference()) {
-            $reservation->setTransactionReference($paymentLog->getReference());
+        if (isset($data['passengerName'])) {
+            $ticket->setPassengerName((string) $data['passengerName']);
         }
-
-        $this->em->persist($paymentLog);
-        $this->em->persist($reservation);
-    }
-
-    /**
-     * Process refund for cancelled reservation.
-     */
-    private function processRefund(Reservation $reservation, string $reason): void
-    {
-        // Create refund record in payment logs
-        $paymentLog = new PaymentLog();
-        $paymentLog->setReservation($reservation);
-        $paymentLog->setAmount('-' . $reservation->getTotalAmount());
-        $paymentLog->setOperator('REFUND');
-        $paymentLog->setReference('REFUND-' . $reservation->getTransactionReference());
-        $paymentLog->setStatus('SUCCESS');
-        $paymentLog->setRawResponse($reason);
-
-        $this->em->persist($paymentLog);
+        if (isset($data['passengerPhone'])) {
+            $ticket->setPassengerPhone((string) $data['passengerPhone']);
+        }
+        if (isset($data['passengerCni'])) {
+            $ticket->setPassengerCni((string) $data['passengerCni']);
+        }
+        $this->em->persist($ticket);
     }
 
     /**
@@ -875,7 +1137,7 @@ class AdminReservationController extends AbstractController
 
         // Cannot cancel if already cancelled, completed, or failed
         // Note: 'annule' and 'rembourse' are both terminal states that prevent re-cancellation
-        $cannotCancelStatuses = ['annule', 'annulée', 'rembourse', 'remboursée', 'termine', 'completee', 'completée', 'echoue', 'failed'];
+        $cannotCancelStatuses = ['annule', 'annulée', 'rembourse', 'remboursée', 'termine', 'completee', 'completée', 'echoue', 'failed', 'no_show'];
 
         return !in_array($status, $cannotCancelStatuses, true);
     }
@@ -966,6 +1228,26 @@ class AdminReservationController extends AbstractController
         ];
 
         return $statusMap[strtolower($status)] ?? strtoupper($status);
+    }
+
+    private function reportedPaidAt(\App\Service\MobileMoney\MobileMoneyStatus $status): ?\DateTimeImmutable
+    {
+        $payload = json_decode($status->rawResponse ?? '{}', true);
+        if (!is_array($payload)) {
+            return null;
+        }
+
+        foreach (['paidAt', 'paid_at', 'transactionDate', 'transaction_date', 'financialTransactionDate'] as $key) {
+            if (isset($payload[$key]) && is_string($payload[$key])) {
+                try {
+                    return new \DateTimeImmutable($payload[$key]);
+                } catch (\Exception) {
+                    return null;
+                }
+            }
+        }
+
+        return null;
     }
 
     /**

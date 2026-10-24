@@ -104,6 +104,21 @@ class PartnerFinanceController extends AbstractController
         // ------------------------------------------------------------------
         // Classification des réservations
         // ------------------------------------------------------------------
+        $lateRefundReservationIds = [];
+        if (!empty($reservationIds)) {
+            $lateRefunds = $this->em->getRepository(PaymentLog::class)->createQueryBuilder('pl')
+                ->select('DISTINCT IDENTITY(pl.reservation) as reservationId')
+                ->where('pl.reservation IN (:ids)')
+                ->andWhere('pl.latePaymentRefund = :latePaymentRefund')
+                ->setParameter('ids', $reservationIds)
+                ->setParameter('latePaymentRefund', true)
+                ->getQuery()
+                ->getArrayResult();
+            foreach ($lateRefunds as $row) {
+                $lateRefundReservationIds[(int) $row['reservationId']] = true;
+            }
+        }
+
         // r.paymentStatus bascule sur 'rembourse' DÈS l'annulation côté client
         // (BookingController::cancel()), AVANT que l'admin ait réellement
         // traité le remboursement (PaymentController::refund(), qui seul
@@ -123,8 +138,10 @@ class PartnerFinanceController extends AbstractController
                 ->select('IDENTITY(pl.reservation) as reservationId, pl.status as status')
                 ->where('pl.reservation IN (:ids)')
                 ->andWhere('pl.status IN (:statuses)')
+                ->andWhere('pl.latePaymentRefund = :latePaymentRefund')
                 ->setParameter('ids', $reservationIds)
                 ->setParameter('statuses', ['REFUND_PENDING', 'REFUNDED', 'REFUNDED_COMPLETED'])
+                ->setParameter('latePaymentRefund', false)
                 ->getQuery()
                 ->getArrayResult();
             foreach ($refundLogs as $row) {
@@ -153,6 +170,10 @@ class PartnerFinanceController extends AbstractController
         foreach ($reservations as $reservation) {
             $status = $reservation->getPaymentStatus();
             $id = $reservation->getId();
+
+            if (isset($lateRefundReservationIds[$id])) {
+                continue;
+            }
 
             switch ($status) {
                 case 'paye':
@@ -724,8 +745,10 @@ class PartnerFinanceController extends AbstractController
             ->join('r.trip', 't')
             ->where('t.agency = :agency')
             ->andWhere('pl.status = :pendingStatus')
+            ->andWhere('pl.latePaymentRefund = :latePaymentRefund')
             ->setParameter('agency', $agency)
             ->setParameter('pendingStatus', 'REFUND_PENDING')
+            ->setParameter('latePaymentRefund', false)
             ->getQuery()
             ->getArrayResult();
         $reservationIds = array_map(static fn(array $row) => (int) $row['reservationId'], $reservationIds);

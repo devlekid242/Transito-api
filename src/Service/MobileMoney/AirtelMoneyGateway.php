@@ -196,7 +196,12 @@ final class AirtelMoneyGateway implements MobileMoneyGatewayInterface
                 $this->logger->error('Airtel Money: réponse HTTP inattendue', [
                     'method' => $method, 'path' => $path, 'status' => $status, 'body' => $body,
                 ]);
-                throw new MobileMoneyException(sprintf('Airtel Money a répondu %d sur %s %s.', $status, $method, $path));
+                throw new MobileMoneyException(
+                    sprintf('Airtel Money a répondu %d sur %s %s.', $status, $method, $path),
+                    0,
+                    null,
+                    $status,
+                );
             }
             return $body;
         } catch (HttpClientExceptionInterface $e) {

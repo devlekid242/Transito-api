@@ -10,7 +10,7 @@ use App\Repository\AuditLogRepository;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorageInterface;
 
-final class AuditLogger
+final class AuditLogger implements AuditLoggerInterface
 {
     public function __construct(
         private AuditLogRepository $repository,

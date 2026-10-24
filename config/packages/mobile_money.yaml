@@ -62,6 +62,10 @@ services:
     App\Service\MobileMoney\MobileMoneyGatewayFactory:
         arguments:
             $gateways: !tagged_iterator app.mobile_money_gateway
+            $environment: '%kernel.environment%'
+            $mtnBaseUrl: '%momo.base_url%'
+            $mtnTargetEnvironment: '%momo.target_environment%'
+            $mtnCurrency: '%momo.currency%'
 
     App\Command\PollMobileMoneyPaymentsCommand:
         arguments:

@@ -64,7 +64,7 @@ class Ticket
     #[Groups(['ticket:read'])]
     private ?int $id = null;
 
-    #[ORM\ManyToOne(targetEntity: Reservation::class)]
+    #[ORM\ManyToOne(targetEntity: Reservation::class, inversedBy: 'tickets')]
     #[ORM\JoinColumn(name: 'reservation_id', referencedColumnName: 'id', nullable: false, onDelete: 'CASCADE')]
     #[Assert\NotNull(message: "La réservation parente est obligatoire.")]
     #[Groups(['ticket:read', 'ticket:write'])]

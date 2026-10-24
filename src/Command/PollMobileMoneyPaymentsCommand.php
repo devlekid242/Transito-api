@@ -8,50 +8,27 @@ use App\Service\JobReportRecorder;
 use App\Service\MobileMoney\MobileMoneyException;
 use App\Service\MobileMoney\MobileMoneyGatewayFactory;
 use App\Service\MobileMoney\MobileMoneyStatus;
+use App\Service\PaymentSettlementService;
+use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
-use Symfony\Component\HttpFoundation\Request;
-use Symfony\Component\HttpKernel\HttpKernelInterface;
 
-/**
- * En sandbox MTN/Airtel, AUCUN téléphone réel ne valide le paiement, donc
- * l'opérateur ne peut jamais livrer de callback à votre webhook — c'est un
- * comportement documenté, pas un bug de votre intégration (voir le guide
- * joint). La seule façon fiable de connaître le résultat d'un
- * requesttopay/push est donc d'interroger GET .../status en boucle.
- *
- * Cette commande reproduit exactement ce que ferait un vrai callback : elle
- * construit le même payload que PaymentController::webhook() attend et le
- * lui soumet en sous-requête interne, signé avec le même secret HMAC — zéro
- * duplication de la logique métier (verrous, wallet, notifications...).
- *
- * Usage :
- *   php bin/console app:momo:poll-payments            # une passe
- *   php bin/console app:momo:poll-payments --watch     # boucle toutes les 5s (pratique en dev)
- *
- * En production, ce polling reste une bonne roue de secours même une fois
- * les vrais callbacks actifs (callback perdu, réseau instable...) : on peut
- * la garder en cron toutes les minutes sur les PaymentLog PENDING de plus
- * de 30s.
- *
- * Rapport (job_run) : agrégé sur toute la durée du process. En cron (une
- * seule passe), c'est le rapport complet de l'exécution. En --watch (dev,
- * boucle potentiellement infinie tant que Ctrl+C n'est pas envoyé), le
- * rapport n'est écrit qu'à la sortie propre de la boucle — cohérent avec
- * l'usage "outil de dev" documenté ci-dessus, sans changer ce comportement.
- */
-#[AsCommand(name: 'transito:momo:poll-payments', description: 'Interroge MTN/Airtel pour les paiements en attente et finalise leur statut')]
-class PollMobileMoneyPaymentsCommand extends Command
+#[AsCommand(
+    name: 'transito:momo:poll-payments',
+    description: 'Interroge MTN/Airtel pour les paiements en attente et les paiements récemment expirés.'
+)]
+final class PollMobileMoneyPaymentsCommand extends Command
 {
     public function __construct(
         private readonly EntityManagerInterface $em,
         private readonly MobileMoneyGatewayFactory $gatewayFactory,
-        private readonly HttpKernelInterface $httpKernel,
-        private readonly string $webhookSecret,
+        private readonly PaymentSettlementService $paymentSettlement,
         private readonly JobReportRecorder $recorder,
+        private readonly int $expiredPollWindowMinutes,
     ) {
         parent::__construct();
     }
@@ -59,24 +36,36 @@ class PollMobileMoneyPaymentsCommand extends Command
     protected function configure(): void
     {
         $this
-            ->addOption('watch', null, null, 'Boucle en continu (Ctrl+C pour arrêter)')
-            ->addOption('interval', null, \Symfony\Component\Console\Input\InputOption::VALUE_REQUIRED, 'Secondes entre deux passes en mode --watch', '5')
-            ->addOption('max-age', null, \Symfony\Component\Console\Input\InputOption::VALUE_REQUIRED, 'Ignorer les PaymentLog PENDING plus vieux que N minutes', '120');
+            ->addOption('watch', null, InputOption::VALUE_NONE, 'Boucle en continu (Ctrl+C pour arrêter)')
+            ->addOption('interval', null, InputOption::VALUE_REQUIRED, 'Secondes entre deux passes en mode --watch', '5')
+            ->addOption('max-age', null, InputOption::VALUE_REQUIRED, 'Âge maximum en minutes des paiements encore PENDING', '120')
+            ->addOption(
+                'expired-window',
+                null,
+                InputOption::VALUE_REQUIRED,
+                'Fenêtre de polling en minutes après expiration.',
+                (string) $this->expiredPollWindowMinutes,
+            )
+            ->addOption('retry-interval', null, InputOption::VALUE_REQUIRED, 'Délai minimum entre deux vérifications du même journal', '60');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $watch = (bool) $input->getOption('watch');
         $interval = max(1, (int) $input->getOption('interval'));
-
-        $totals = ['checked' => 0, 'forwarded' => 0, 'stillPending' => 0];
+        $totals = ['checked' => 0, 'settled' => 0, 'stillPending' => 0];
         $issues = [];
 
         do {
-            $pass = $this->pollOnce($output, (int) $input->getOption('max-age'));
-            $totals['checked'] += $pass['checked'];
-            $totals['forwarded'] += $pass['forwarded'];
-            $totals['stillPending'] += $pass['stillPending'];
+            $pass = $this->pollOnce(
+                $output,
+                max(1, (int) $input->getOption('max-age')),
+                min(43200, max(1, (int) $input->getOption('expired-window'))),
+                max(1, (int) $input->getOption('retry-interval')),
+            );
+            foreach ($totals as $key => $count) {
+                $totals[$key] += $pass[$key];
+            }
             $issues = array_merge($issues, $pass['issues']);
 
             if ($watch) {
@@ -94,83 +83,141 @@ class PollMobileMoneyPaymentsCommand extends Command
     }
 
     /**
-     * @return array{checked: int, forwarded: int, stillPending: int, issues: array<int, array<string, mixed>>}
+     * @return array{checked: int, settled: int, stillPending: int, issues: array<int, array<string, mixed>>}
      */
-    private function pollOnce(OutputInterface $output, int $maxAgeMinutes): array
+    private function pollOnce(OutputInterface $output, int $maxAgeMinutes, int $expiredWindowMinutes, int $retryIntervalSeconds): array
     {
-        $threshold = new \DateTime(sprintf('-%d minutes', $maxAgeMinutes));
+        $now = new \DateTimeImmutable();
+        $pendingThreshold = $now->modify(sprintf('-%d minutes', $maxAgeMinutes));
+        $expiredThreshold = $now->modify(sprintf('-%d minutes', $expiredWindowMinutes));
+        $retryThreshold = $now->modify(sprintf('-%d seconds', $retryIntervalSeconds));
 
-        $pending = $this->em->getRepository(PaymentLog::class)->createQueryBuilder('p')
-            ->where('p.status = :status')
-            ->andWhere('p.createdAt >= :threshold')
-            ->setParameter('status', 'PENDING')
-            ->setParameter('threshold', $threshold)
+        $logs = $this->em->getRepository(PaymentLog::class)->createQueryBuilder('p')
+            ->leftJoin('p.reservation', 'r')
+            ->where('((p.status = :pending AND p.createdAt >= :pendingThreshold) OR ((p.reservationExpiredAt >= :expiredThreshold OR (p.createdAt >= :expiredThreshold AND r.paymentStatus IN (:cancelledStatuses))) AND p.status IN (:expiredStatuses)))')
+            ->andWhere('(p.processedAt IS NULL OR p.processedAt <= :retryThreshold)')
+            ->setParameter('pending', 'PENDING')
+            ->setParameter('pendingThreshold', $pendingThreshold)
+            ->setParameter('expiredThreshold', $expiredThreshold)
+            ->setParameter('expiredStatuses', ['PENDING', 'FAILED'])
+            ->setParameter('cancelledStatuses', ['echoue', 'annule', 'rembourse'])
+            ->setParameter('retryThreshold', $retryThreshold)
+            ->orderBy('p.createdAt', 'ASC')
             ->getQuery()
             ->getResult();
 
-        $result = ['checked' => count($pending), 'forwarded' => 0, 'stillPending' => 0, 'issues' => []];
-
-        if (!$pending) {
-            // var_dump($threshold);
-            $output->writeln('<comment>Aucun paiement PENDING à vérifier.</comment>');
-            return $result;
-        }
-
-        foreach ($pending as $log) {
+        $result = ['checked' => 0, 'settled' => 0, 'stillPending' => 0, 'issues' => []];
+        foreach ($logs as $log) {
             /** @var PaymentLog $log */
+            ++$result['checked'];
             try {
-                $gateway = $this->gatewayFactory->get($log->getOperator());
-                $status = $gateway->getCollectionStatus($log->getReference());
+                $status = $this->gatewayFactory
+                    ->get((string) $log->getOperator())
+                    ->getCollectionStatus($log->getReference());
             } catch (MobileMoneyException $e) {
+                $this->recordObservation($log, 'error', $e->getMessage());
                 $result['issues'][] = [
                     'code' => 'MOMO_STATUS_CHECK_FAILED',
-                    'reference' => $log->getReference(),
+                    'paymentLogId' => $log->getId(),
                     'message' => $e->getMessage(),
                 ];
-                $output->writeln(sprintf('<error>[%s] échec de vérification: %s</error>', $log->getReference(), $e->getMessage()));
+                $output->writeln(sprintf('<error>Échec de vérification du journal #%d.</error>', $log->getId()));
                 continue;
             }
 
-            if (!$status->isFinal()) {
-                $result['stillPending']++;
-                $output->writeln(sprintf('[%s] toujours PENDING côté opérateur.', $log->getReference()));
+            if ($status->status === MobileMoneyStatus::PENDING) {
+                $this->recordObservation($log, 'pending', $status->reason);
+                ++$result['stillPending'];
+                $output->writeln(sprintf('[%s] toujours en attente côté opérateur.', $log->getReference()));
                 continue;
             }
 
-            $this->forwardToWebhook($log, $status, $output);
-            $result['forwarded']++;
+            try {
+                $observedAt = new \DateTimeImmutable();
+                $paidAt = $this->reportedPaidAt($status) ?? $observedAt;
+                $rawResponse = json_encode([
+                    'source' => 'provider_polling',
+                    'observedAt' => $observedAt->format(\DateTimeInterface::ATOM),
+                    'providerResponse' => $status->rawResponse,
+                ], JSON_THROW_ON_ERROR);
+
+                $settlement = $this->paymentSettlement->process(
+                    $log,
+                    $status->status,
+                    $status->providerReference,
+                    (string) $log->getAmount(),
+                    $paidAt,
+                    $rawResponse,
+                );
+                ++$result['settled'];
+                $output->writeln(sprintf('[%s] résultat fournisseur enregistré (%s).', $log->getReference(), $settlement['status']));
+            } catch (\RuntimeException $e) {
+                $this->recordObservation($log, 'settlement_error', $e->getMessage());
+                $result['issues'][] = [
+                    'code' => 'MOMO_SETTLEMENT_FAILED',
+                    'paymentLogId' => $log->getId(),
+                    'message' => $e->getMessage(),
+                ];
+                $output->writeln(sprintf('<error>Résultat du journal #%d non enregistré.</error>', $log->getId()));
+            }
+        }
+
+        if ($result['checked'] === 0) {
+            $output->writeln('<comment>Aucun paiement à vérifier.</comment>');
         }
 
         return $result;
     }
 
-    private function forwardToWebhook(PaymentLog $log, MobileMoneyStatus $result, OutputInterface $output): void
+    private function recordObservation(PaymentLog $paymentLog, string $result, ?string $detail): void
     {
-        $payload = [
-            'reference' => $log->getReference(),
-            'providerReference' => $result->providerReference ?? ($log->getReference() . '_provider'),
-            'status' => $result->status, // SUCCESS | FAILED
-            'amount' => $log->getAmount(),
-            'paidAt' => (new \DateTimeImmutable())->format('c'),
-        ];
-        $body = json_encode($payload);
-        $timestamp = (string) time();
-        $signature = hash_hmac('sha256', $timestamp . '.' . $body, $this->webhookSecret);
+        $connection = $this->em->getConnection();
+        $connection->beginTransaction();
+        try {
+            $log = $this->em->getRepository(PaymentLog::class)->find(
+                $paymentLog->getId(),
+                LockMode::PESSIMISTIC_WRITE,
+            );
+            if (!$log) {
+                throw new \RuntimeException('Journal de paiement introuvable pendant le polling.');
+            }
 
-        $request = Request::create('/api/payments/webhook', 'POST', [], [], [], [
-            'CONTENT_TYPE' => 'application/json',
-            'HTTP_X_TRANSITO_SIGNATURE' => $signature,
-            'HTTP_X_TRANSITO_TIMESTAMP' => $timestamp,
-        ], $body);
+            $raw = json_decode($log->getRawResponse() ?? '{}', true);
+            if (!is_array($raw)) {
+                $raw = [];
+            }
+            $raw['polling'] = [
+                'result' => $result,
+                'detail' => $detail,
+                'checked_at' => (new \DateTimeImmutable())->format(\DateTimeInterface::ATOM),
+            ];
+            $log->setProcessedAt(new \DateTime())->setRawResponse(json_encode($raw, JSON_THROW_ON_ERROR));
+            $this->em->flush();
+            $connection->commit();
+        } catch (\Throwable $e) {
+            if ($connection->isTransactionActive()) {
+                $connection->rollBack();
+            }
+            throw $e;
+        }
+    }
 
-        $response = $this->httpKernel->handle($request, HttpKernelInterface::SUB_REQUEST);
+    private function reportedPaidAt(MobileMoneyStatus $status): ?\DateTimeImmutable
+    {
+        $payload = json_decode($status->rawResponse ?? '{}', true);
+        if (!is_array($payload)) {
+            return null;
+        }
+        foreach (['paidAt', 'paid_at', 'transactionDate', 'transaction_date', 'financialTransactionDate'] as $key) {
+            if (isset($payload[$key]) && is_string($payload[$key])) {
+                try {
+                    return new \DateTimeImmutable($payload[$key]);
+                } catch (\Throwable) {
+                    return null;
+                }
+            }
+        }
 
-        $output->writeln(sprintf(
-            '[%s] statut opérateur=%s -> webhook HTTP %d: %s',
-            $log->getReference(),
-            $result->status,
-            $response->getStatusCode(),
-            $response->getContent()
-        ));
+        return null;
     }
 }

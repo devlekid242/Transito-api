@@ -6,6 +6,7 @@ use ApiPlatform\Metadata\ApiResource;
 use ApiPlatform\Metadata\Get;
 use ApiPlatform\Metadata\GetCollection;
 use App\Repository\RefundRequestRepository;
+use App\Entity\PaymentLog;
 use App\Service\WalletService;
 use App\Entity\ReservationReschedule;
 use Doctrine\DBAL\Types\Types;
@@ -55,6 +56,19 @@ class RefundRequest
     #[ORM\ManyToOne(targetEntity: ReservationReschedule::class)]
     #[ORM\JoinColumn(name: 'reschedule_id', referencedColumnName: 'id', nullable: true, onDelete: 'CASCADE')]
     private ?ReservationReschedule $reschedule = null;
+
+    #[ORM\OneToOne(targetEntity: PaymentLog::class)]
+    #[ORM\JoinColumn(name: 'payment_log_id', referencedColumnName: 'id', nullable: true, onDelete: 'RESTRICT')]
+    private ?PaymentLog $paymentLog = null;
+
+    #[ORM\Column(name: 'provider_reference', length: 150, nullable: true, unique: true)]
+    private ?string $providerReference = null;
+
+    #[ORM\Column(name: 'refund_provider_reference', length: 150, nullable: true, unique: true)]
+    private ?string $refundProviderReference = null;
+
+    #[ORM\Column(name: 'refund_provider_paid_at', type: Types::DATETIME_MUTABLE, nullable: true)]
+    private ?\DateTimeInterface $refundProviderPaidAt = null;
 
     // L'utilisateur (client) qui demande le remboursement
     #[ORM\ManyToOne(targetEntity: User::class)]
@@ -146,6 +160,55 @@ class RefundRequest
     {
         $this->reschedule = $reschedule;
         return $this;
+    }
+
+    public function getPaymentLog(): ?PaymentLog
+    {
+        return $this->paymentLog;
+    }
+
+    public function setPaymentLog(?PaymentLog $paymentLog): static
+    {
+        $this->paymentLog = $paymentLog;
+        return $this;
+    }
+
+    public function getProviderReference(): ?string
+    {
+        return $this->providerReference;
+    }
+
+    public function setProviderReference(?string $providerReference): static
+    {
+        $this->providerReference = $providerReference;
+        return $this;
+    }
+
+    public function getRefundProviderReference(): ?string
+    {
+        return $this->refundProviderReference;
+    }
+
+    public function setRefundProviderReference(?string $refundProviderReference): static
+    {
+        $this->refundProviderReference = $refundProviderReference;
+        return $this;
+    }
+
+    public function getRefundProviderPaidAt(): ?\DateTimeInterface
+    {
+        return $this->refundProviderPaidAt;
+    }
+
+    public function setRefundProviderPaidAt(?\DateTimeInterface $refundProviderPaidAt): static
+    {
+        $this->refundProviderPaidAt = $refundProviderPaidAt;
+        return $this;
+    }
+
+    public function isLatePaymentRefund(): bool
+    {
+        return $this->paymentLog?->isLatePaymentRefund() ?? false;
     }
 
     public function getRequestedBy(): ?User

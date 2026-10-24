@@ -12,12 +12,11 @@ class TwilioService
     private ?\Psr\Log\LoggerInterface $logger;
 
     public function __construct(
-        ?LoggerInterface $logger = null,
         string $twilioAccountSid,
         string $twilioAuthToken,
-        string $twilioWhatsAppFrom
-        )
-    {
+        string $twilioWhatsAppFrom,
+        ?LoggerInterface $logger = null
+    ) {
         $this->accountSid = (string) (getenv('TWILIO_ACCOUNT_SID') ? getenv('TWILIO_ACCOUNT_SID') : $twilioAccountSid);
         $this->authToken = (string) (getenv('TWILIO_AUTH_TOKEN') ? getenv('TWILIO_AUTH_TOKEN') : $twilioAuthToken);
         // En version gratuite Twilio, le numéro expéditeur doit être le sandbox WhatsApp de Twilio.
@@ -27,6 +26,26 @@ class TwilioService
     }
 
     public function sendWhatsApp(string $to, string $message): bool
+    {
+        return $this->sendWhatsAppMessage($to, ['body' => $message]);
+    }
+
+    public function sendWhatsAppTemplate(string $to, string $contentSid, array $contentVariables): bool
+    {
+        if ($contentSid === '') {
+            if ($this->logger) {
+                $this->logger->error('Twilio WhatsApp authentication template is not configured.');
+            }
+            return false;
+        }
+
+        return $this->sendWhatsAppMessage($to, [
+            'contentSid' => $contentSid,
+            'contentVariables' => json_encode($contentVariables, JSON_THROW_ON_ERROR),
+        ]);
+    }
+
+    private function sendWhatsAppMessage(string $to, array $content): bool
     {
         if (empty($this->accountSid) || empty($this->authToken) || empty($this->whatsappFrom)) {
             if ($this->logger) {
@@ -39,21 +58,12 @@ class TwilioService
             $client = new \Twilio\Rest\Client($this->accountSid, $this->authToken);
             $toFormatted = preg_match('/^whatsapp:/', $to) ? $to : 'whatsapp:'.$to;
             $fromFormatted = preg_match('/^whatsapp:/', $this->whatsappFrom) ? $this->whatsappFrom : 'whatsapp:'.$this->whatsappFrom;
-
-            // Version de production (commentée) si tu as un vrai numéro WhatsApp approuvé :
-            // $client->messages->create($toFormatted, ['from' => $fromFormatted, 'body' => $message]);
-
-            $client->messages->create($toFormatted, [
-                'from' => $fromFormatted,
-                'body' => $message,
-                // 'contentSid' => 'HXb5b62575e6e4ff6129ad7c8efe1f983e',
-                // 'contentVariables' => '{"1":"12/1","2":"3pm"}',
-            ]);
+            $client->messages->create($toFormatted, ['from' => $fromFormatted] + $content);
 
             return true;
         } catch (\Throwable $e) {
             if ($this->logger) {
-                $this->logger->error('Twilio send error: '.$e->getMessage());
+                $this->logger->error('Twilio WhatsApp message could not be sent.');
             }
             return false;
         }

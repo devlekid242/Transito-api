@@ -10,4 +10,17 @@ namespace App\Service\MobileMoney;
  */
 class MobileMoneyException extends \RuntimeException
 {
+    public function __construct(
+        string $message = '',
+        int $code = 0,
+        ?\Throwable $previous = null,
+        private readonly ?int $httpStatusCode = null,
+    ) {
+        parent::__construct($message, $code, $previous);
+    }
+
+    public function getHttpStatusCode(): ?int
+    {
+        return $this->httpStatusCode;
+    }
 }

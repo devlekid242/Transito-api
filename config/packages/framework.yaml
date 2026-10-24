@@ -2,6 +2,20 @@
 framework:
     secret: '%env(APP_SECRET)%'
 
+    rate_limiter:
+        otp_phone_hourly:
+            policy: fixed_window
+            limit: '%env(int:default:transito.otp.phone_hourly_limit:OTP_PHONE_HOURLY_LIMIT)%'
+            interval: '1 hour'
+        otp_ip_hourly:
+            policy: fixed_window
+            limit: '%env(int:default:transito.otp.ip_hourly_limit:OTP_IP_HOURLY_LIMIT)%'
+            interval: '1 hour'
+        otp_phone_daily:
+            policy: fixed_window
+            limit: '%env(int:default:transito.otp.phone_daily_limit:OTP_PHONE_DAILY_LIMIT)%'
+            interval: '1 day'
+
     # Note that the session will be started ONLY if you read or write from it.
     session: true
 

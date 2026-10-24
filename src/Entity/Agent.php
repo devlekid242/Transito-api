@@ -20,7 +20,7 @@ class Agent
     #[Groups(['agent:read', 'agent:write'])]
     private ?int $id = null;
 
-    #[ORM\OneToOne(targetEntity: User::class, cascade: ['persist'])]
+    #[ORM\OneToOne(targetEntity: User::class, inversedBy: 'agent', cascade: ['persist'])]
     #[ORM\JoinColumn(name: 'user_id', referencedColumnName: 'id', nullable: false, onDelete: 'CASCADE', unique: true)]
     #[Assert\NotNull(message: "Un utilisateur est obligatoire.")]
     #[Groups(['agent:read', 'agent:write'])]

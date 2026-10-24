@@ -127,6 +127,24 @@ class PaymentLog
     #[Groups(['payment:read'])]
     private ?\DateTimeInterface $processedAt = null;
 
+    #[ORM\Column(name: 'provider_paid_at', type: Types::DATETIME_MUTABLE, nullable: true)]
+    private ?\DateTimeInterface $providerPaidAt = null;
+
+    #[ORM\Column(name: 'reservation_expired_at', type: Types::DATETIME_MUTABLE, nullable: true)]
+    private ?\DateTimeInterface $reservationExpiredAt = null;
+
+    #[ORM\Column(name: 'expiration_check_attempts', type: Types::SMALLINT, options: ['default' => 0])]
+    private int $expirationCheckAttempts = 0;
+
+    #[ORM\Column(name: 'expiration_status_unknown', type: Types::BOOLEAN, options: ['default' => false])]
+    private bool $expirationStatusUnknown = false;
+
+    #[ORM\Column(name: 'late_payment_refund', type: Types::BOOLEAN, options: ['default' => false])]
+    private bool $latePaymentRefund = false;
+
+    #[ORM\Column(name: 'late_refund_notified_at', type: Types::DATETIME_MUTABLE, nullable: true)]
+    private ?\DateTimeInterface $lateRefundNotifiedAt = null;
+
     public function __construct()
     {
         $this->createdAt = new \DateTime();
@@ -249,6 +267,72 @@ class PaymentLog
     public function setProcessedAt(?\DateTimeInterface $processedAt): static
     {
         $this->processedAt = $processedAt;
+        return $this;
+    }
+
+    public function getProviderPaidAt(): ?\DateTimeInterface
+    {
+        return $this->providerPaidAt;
+    }
+
+    public function setProviderPaidAt(?\DateTimeInterface $providerPaidAt): static
+    {
+        $this->providerPaidAt = $providerPaidAt;
+        return $this;
+    }
+
+    public function getReservationExpiredAt(): ?\DateTimeInterface
+    {
+        return $this->reservationExpiredAt;
+    }
+
+    public function setReservationExpiredAt(?\DateTimeInterface $reservationExpiredAt): static
+    {
+        $this->reservationExpiredAt = $reservationExpiredAt;
+        return $this;
+    }
+
+    public function getExpirationCheckAttempts(): int
+    {
+        return $this->expirationCheckAttempts;
+    }
+
+    public function incrementExpirationCheckAttempts(): static
+    {
+        ++$this->expirationCheckAttempts;
+        return $this;
+    }
+
+    public function isExpirationStatusUnknown(): bool
+    {
+        return $this->expirationStatusUnknown;
+    }
+
+    public function setExpirationStatusUnknown(bool $expirationStatusUnknown): static
+    {
+        $this->expirationStatusUnknown = $expirationStatusUnknown;
+        return $this;
+    }
+
+    public function isLatePaymentRefund(): bool
+    {
+        return $this->latePaymentRefund;
+    }
+
+    public function setLatePaymentRefund(bool $latePaymentRefund): static
+    {
+        $this->latePaymentRefund = $latePaymentRefund;
+        return $this;
+    }
+
+    public function getLateRefundNotifiedAt(): ?\DateTimeInterface
+    {
+        return $this->lateRefundNotifiedAt;
+    }
+
+    public function setLateRefundNotifiedAt(?\DateTimeInterface $lateRefundNotifiedAt): static
+    {
+        $this->lateRefundNotifiedAt = $lateRefundNotifiedAt;
         return $this;
     }
 }

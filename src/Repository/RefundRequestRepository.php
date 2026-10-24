@@ -84,6 +84,21 @@ class RefundRequestRepository extends ServiceEntityRepository
         return (float) ($result ?? '0.00');
     }
 
+    public function getPendingLateRefundsAmount(): string
+    {
+        $result = $this->createQueryBuilder('rr')
+            ->select('COALESCE(SUM(rr.requestedAmount), 0)')
+            ->join('rr.paymentLog', 'pl')
+            ->where('rr.status = :status')
+            ->andWhere('pl.latePaymentRefund = :latePaymentRefund')
+            ->setParameter('status', RefundRequest::STATUS_PENDING)
+            ->setParameter('latePaymentRefund', true)
+            ->getQuery()
+            ->getSingleScalarResult();
+
+        return (string) ($result ?? '0.00');
+    }
+
     /**
      * Get the total amount of pending refund requests for multiple agencies
      */

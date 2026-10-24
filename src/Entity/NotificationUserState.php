@@ -15,7 +15,7 @@ class NotificationUserState
     #[ORM\Column]
     private ?int $id = null;
 
-    #[ORM\ManyToOne(targetEntity: Notification::class, inversedBy: 'userStates')]
+    #[ORM\ManyToOne(targetEntity: Notification::class)]
     #[ORM\JoinColumn(name: 'notification_id', referencedColumnName: 'id', nullable: false, onDelete: 'CASCADE')]
     private Notification $notification;
 

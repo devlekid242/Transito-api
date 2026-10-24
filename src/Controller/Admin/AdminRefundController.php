@@ -6,6 +6,7 @@ use App\Security\AdminRoleVoter;
 
 use App\Entity\Agency;
 use App\Entity\PaymentLog;
+use App\Entity\PayoutTransaction;
 use App\Entity\RefundRequest;
 use App\Entity\ReservationReschedule;
 use App\Entity\Reservation;
@@ -21,6 +22,7 @@ use App\Service\AuditLogger;
 use App\Service\WalletService;
 use App\Service\RescheduleService;
 use App\Service\AdminNotificationService;
+use App\Service\LatePaymentRefundService;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -61,6 +63,7 @@ class AdminRefundController extends AbstractController
         private PayoutService $payoutService,
         private AdminNotificationService $adminNotificationService,
         private \App\Service\SidebarBadgeBroadcastService $badgeBroadcastService,
+        private LatePaymentRefundService $latePaymentRefundService,
     ) {
         // Inject repositories into wallet service for advanced features
         $this->walletService->setRefundRequestRepository($this->refundRequestRepository);
@@ -78,12 +81,17 @@ class AdminRefundController extends AbstractController
         $agencyId = $request->query->get('agencyId');
         $search = $request->query->get('search');
         $forceOnly = $request->query->getBoolean('forceOnly', false);
+        $type = $request->query->get('type');
+        if ($type !== null && !in_array($type, ['normal', 'late'], true)) {
+            return new JsonResponse(['message' => 'Le type de remboursement est invalide.'], Response::HTTP_BAD_REQUEST);
+        }
 
         $queryBuilder = $this->refundRequestRepository->createQueryBuilder('rr')
-            ->addSelect('a', 'r', 'u')
+            ->addSelect('a', 'r', 'u', 'pl')
             ->join('rr.agency', 'a')
             ->join('rr.reservation', 'r')
             ->leftJoin('rr.requestedBy', 'u')
+            ->leftJoin('rr.paymentLog', 'pl')
             ->orderBy('rr.createdAt', 'DESC');
 
         // Apply filters
@@ -106,6 +114,14 @@ class AdminRefundController extends AbstractController
                 ->setParameter('forceProcessed', true);
         }
 
+        if ($type === 'late') {
+            $queryBuilder->andWhere('pl.latePaymentRefund = :latePaymentRefund')
+                ->setParameter('latePaymentRefund', true);
+        } elseif ($type === 'normal') {
+            $queryBuilder->andWhere('(pl.id IS NULL OR pl.latePaymentRefund = :latePaymentRefund)')
+                ->setParameter('latePaymentRefund', false);
+        }
+
         // Pagination
         $total = count($queryBuilder->getQuery()->getResult());
         $offset = ($page - 1) * $perPage;
@@ -124,7 +140,9 @@ class AdminRefundController extends AbstractController
             $agency = $refundRequest->getAgency();
             $reservation = $refundRequest->getReservation();
             $user = $refundRequest->getRequestedBy();
-            $wallet = $this->walletRepository->findOneBy(['agency' => $agency]);
+            $latePayment = $this->latePaymentDetails($refundRequest);
+            $isLatePaymentRefund = $latePayment !== null;
+            $wallet = $isLatePaymentRefund ? null : $this->walletRepository->findOneBy(['agency' => $agency]);
 
             // Check if agent has negative balance
             $hasNegativeBalance = $wallet && (float) $wallet->getAvailableBalance() < 0;
@@ -141,8 +159,12 @@ class AdminRefundController extends AbstractController
                 'clientPhone' => $user ? $user->getPhoneNumber() : null,
                 'reservationId' => $reservation ? $reservation->getId() : null,
                 'bookingReference' => $reservation ? $reservation->getTransactionReference() : null,
+                'type' => $this->refundType($refundRequest),
+                'latePayment' => $latePayment,
                 'amount' => (float) $refundRequest->getRequestedAmount(),
-                'netAmount' => $this->calculateNetRefundAmount($refundRequest),
+                'netAmount' => $isLatePaymentRefund
+                    ? (float) $refundRequest->getRequestedAmount()
+                    : $this->calculateNetRefundAmount($refundRequest),
                 'reason' => $refundRequest->getReason(),
                 'status' => $refundRequest->getStatus(),
                 'forceProcessed' => $refundRequest->isPending() ? false : ($refundRequest->getProcessedByAdmin() ? true : false),
@@ -156,7 +178,7 @@ class AdminRefundController extends AbstractController
                 'hasNegativeBalance' => $hasNegativeBalance,
                 'agentAvailableBalance' => $wallet ? (float) $wallet->getAvailableBalance() : 0,
                 'agentReservedBalance' => $wallet ? (float) $wallet->getReservedBalance() : 0,
-                'canStandardRefund' => $canStandardRefund,
+                'canStandardRefund' => $isLatePaymentRefund ? false : $canStandardRefund,
             ];
         }
 
@@ -197,13 +219,17 @@ class AdminRefundController extends AbstractController
         $agency = $refundRequest->getAgency();
         $reservation = $refundRequest->getReservation();
         $user = $refundRequest->getRequestedBy();
-        $wallet = $this->walletRepository->findOneBy(['agency' => $agency]);
+        $latePayment = $this->latePaymentDetails($refundRequest);
+        $isLatePaymentRefund = $latePayment !== null;
+        $wallet = $isLatePaymentRefund ? null : $this->walletRepository->findOneBy(['agency' => $agency]);
 
         $hasNegativeBalance = $wallet && (float) $wallet->getAvailableBalance() < 0;
-        $canStandardRefund = $this->canProcessStandardRefund($refundRequest);
+        $canStandardRefund = !$isLatePaymentRefund && $this->canProcessStandardRefund($refundRequest);
 
         $data = [
             'id' => $refundRequest->getId(),
+            'type' => $this->refundType($refundRequest),
+            'latePayment' => $latePayment,
             'agency' => [
                 'id' => $agency ? $agency->getId() : null,
                 'name' => $agency ? $agency->getName() : 'Inconnue',
@@ -228,7 +254,9 @@ class AdminRefundController extends AbstractController
             ],
             'refund' => [
                 'requestedAmount' => (float) $refundRequest->getRequestedAmount(),
-                'netAmount' => $this->calculateNetRefundAmount($refundRequest),
+                'netAmount' => $isLatePaymentRefund
+                    ? (float) $refundRequest->getRequestedAmount()
+                    : $this->calculateNetRefundAmount($refundRequest),
                 'refundedAmount' => (float) $refundRequest->getRefundedAmount(),
                 'reason' => $refundRequest->getReason(),
                 'status' => $refundRequest->getStatus(),
@@ -236,7 +264,7 @@ class AdminRefundController extends AbstractController
             ],
             'processing' => [
                 'canStandardRefund' => $canStandardRefund,
-                'requiresForce' => !$canStandardRefund && $refundRequest->getStatus() === RefundRequest::STATUS_PENDING,
+                'requiresForce' => !$isLatePaymentRefund && !$canStandardRefund && $refundRequest->getStatus() === RefundRequest::STATUS_PENDING,
                 'processedByAdminId' => $refundRequest->getProcessedByAdmin()?->getId(),
                 'processedByAdminName' => $refundRequest->getProcessedByAdmin()?->getFullName(),
                 'processedAt' => $refundRequest->getProcessedAt()?->format(\DateTimeInterface::ATOM),
@@ -260,6 +288,10 @@ class AdminRefundController extends AbstractController
 
         if (!$refundRequest) {
             return new JsonResponse(['message' => 'Demande de remboursement introuvable.'], Response::HTTP_NOT_FOUND);
+        }
+
+        if ($refundRequest->isLatePaymentRefund()) {
+            return new JsonResponse(['message' => 'Un paiement tardif doit être clôturé avec la référence du remboursement fournisseur.'], Response::HTTP_CONFLICT);
         }
 
         if ($refundRequest->getStatus() !== RefundRequest::STATUS_PENDING) {
@@ -343,6 +375,10 @@ class AdminRefundController extends AbstractController
             return new JsonResponse(['message' => 'Demande de remboursement introuvable.'], Response::HTTP_NOT_FOUND);
         }
 
+        if ($refundRequest->isLatePaymentRefund()) {
+            return new JsonResponse(['message' => 'Un paiement tardif ne peut pas être débité du portefeuille de l’agence.'], Response::HTTP_CONFLICT);
+        }
+
         if ($refundRequest->getStatus() !== RefundRequest::STATUS_PENDING) {
             return new JsonResponse(['message' => 'Cette demande a déjà été traitée.'], Response::HTTP_CONFLICT);
         }
@@ -406,6 +442,98 @@ class AdminRefundController extends AbstractController
         }
     }
 
+    #[Route('/{id}/retry-payout', name: 'api_admin_refunds_retry_payout', methods: ['POST'])]
+    #[IsGranted(AdminRoleVoter::SUPER)]
+    public function retryRefundPayout(int $id): JsonResponse
+    {
+        $refundRequest = $this->em->getRepository(RefundRequest::class)->find($id);
+        if (!$refundRequest) {
+            return new JsonResponse(['message' => 'Demande de remboursement introuvable.'], Response::HTTP_NOT_FOUND);
+        }
+        if ($refundRequest->isLatePaymentRefund()) {
+            return new JsonResponse(['message' => 'Les remboursements tardifs ne peuvent pas utiliser le décaissement agence.'], Response::HTTP_CONFLICT);
+        }
+
+        $admin = $this->getUser();
+        if (!$admin instanceof User) {
+            return new JsonResponse(['message' => 'Authentification requise.'], Response::HTTP_UNAUTHORIZED);
+        }
+
+        try {
+            $result = $this->payoutService->retryFailedRefund($refundRequest, $admin);
+        } catch (\DomainException $exception) {
+            return new JsonResponse(['message' => $exception->getMessage()], Response::HTTP_CONFLICT);
+        }
+
+        return new JsonResponse([
+            'success' => true,
+            'message' => $result['idempotent']
+                ? 'Un décaissement actif existe déjà; aucune nouvelle tentative n’a été envoyée.'
+                : 'Nouvelle tentative de décaissement enregistrée.',
+            'refundId' => $id,
+            'payoutId' => $result['payout']->getId(),
+            'reference' => $result['payout']->getReference(),
+            'status' => $result['payout']->getStatus(),
+            'idempotent' => $result['idempotent'],
+        ], Response::HTTP_OK);
+    }
+
+    #[Route('/payout-transactions/{id}/mark-failed-after-verification', name: 'api_admin_refunds_mark_payout_failed', methods: ['POST'])]
+    #[IsGranted(AdminRoleVoter::SUPER)]
+    public function markPayoutFailedAfterVerification(int $id, Request $request): JsonResponse
+    {
+        $payout = $this->em->getRepository(PayoutTransaction::class)->find($id);
+        if (!$payout instanceof PayoutTransaction) {
+            return new JsonResponse(['message' => 'Tentative de décaissement introuvable.'], Response::HTTP_NOT_FOUND);
+        }
+
+        try {
+            $payload = json_decode($request->getContent(), true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return new JsonResponse(['message' => 'Le corps JSON est invalide.'], Response::HTTP_BAD_REQUEST);
+        }
+        $justification = is_array($payload) ? ($payload['justification'] ?? null) : null;
+        if (!is_string($justification) || trim($justification) === '') {
+            return new JsonResponse(['message' => 'Une justification est obligatoire.'], Response::HTTP_BAD_REQUEST);
+        }
+
+        $admin = $this->getUser();
+        if (!$admin instanceof User) {
+            return new JsonResponse(['message' => 'Authentification requise.'], Response::HTTP_UNAUTHORIZED);
+        }
+
+        try {
+            $result = $this->payoutService->markRefundPayoutFailedAfterVerification(
+                $payout,
+                $admin,
+                $justification,
+            );
+        } catch (\DomainException $exception) {
+            return new JsonResponse(['message' => $exception->getMessage()], Response::HTTP_CONFLICT);
+        }
+
+        if ($result['providerStatus'] !== PayoutTransaction::STATUS_FAILED) {
+            return new JsonResponse([
+                'success' => false,
+                'message' => $result['providerStatus'] === \App\Service\MobileMoney\MobileMoneyStatus::SUCCESS
+                    ? 'Le fournisseur confirme le succès; la tentative ne peut pas être marquée comme échouée.'
+                    : 'Le fournisseur indique que le décaissement est toujours en cours; la tentative reste ouverte.',
+                'providerStatus' => $result['providerStatus'],
+                'payoutId' => $id,
+            ], Response::HTTP_CONFLICT);
+        }
+
+        return new JsonResponse([
+            'success' => true,
+            'message' => $result['idempotent']
+                ? 'La tentative était déjà marquée comme échouée.'
+                : 'Le fournisseur confirme l’échec; la tentative a été clôturée.',
+            'providerStatus' => $result['providerStatus'],
+            'payoutId' => $id,
+            'idempotent' => $result['idempotent'],
+        ], Response::HTTP_OK);
+    }
+
     /**
      * 👈 NOUVEAU : endpoint manquant. Jusqu'ici, une RefundRequest ne pouvait
      * transitionner que de STATUS_PENDING vers STATUS_COMPLETED (via
@@ -428,6 +556,10 @@ class AdminRefundController extends AbstractController
 
         if (!$refundRequest) {
             return new JsonResponse(['message' => 'Demande de remboursement introuvable.'], Response::HTTP_NOT_FOUND);
+        }
+
+        if ($refundRequest->isLatePaymentRefund()) {
+            return new JsonResponse(['message' => 'Une demande de remboursement tardif ne peut pas être rejetée.'], Response::HTTP_CONFLICT);
         }
 
         if ($refundRequest->getStatus() !== RefundRequest::STATUS_PENDING) {
@@ -506,6 +638,64 @@ class AdminRefundController extends AbstractController
             'refundId' => $refundRequest->getId(),
             'status' => $refundRequest->getStatus(),
             'processedAt' => $refundRequest->getProcessedAt()?->format(\DateTimeInterface::ATOM),
+        ], Response::HTTP_OK);
+    }
+
+    #[Route('/{id}/mark-as-refunded', name: 'api_admin_refunds_mark_late_refunded', methods: ['POST'])]
+    #[IsGranted(AdminRoleVoter::SUPER)]
+    public function markLateRefundAsRefunded(int $id, Request $request): JsonResponse
+    {
+        $refundRequest = $this->em->getRepository(RefundRequest::class)->find($id);
+        if (!$refundRequest) {
+            return new JsonResponse(['message' => 'Demande de remboursement introuvable.'], Response::HTTP_NOT_FOUND);
+        }
+        if (!$refundRequest->isLatePaymentRefund()) {
+            return new JsonResponse(['message' => 'Cette action est réservée aux paiements tardifs.'], Response::HTTP_CONFLICT);
+        }
+
+        $admin = $this->getUser();
+        if (!$admin instanceof User) {
+            return new JsonResponse(['message' => 'Authentification requise.'], Response::HTTP_UNAUTHORIZED);
+        }
+
+        $data = json_decode($request->getContent(), true);
+        if (!is_array($data)) {
+            return new JsonResponse(['message' => 'Le corps de la requête doit être un objet JSON valide.'], Response::HTTP_BAD_REQUEST);
+        }
+        $providerReference = trim((string) ($data['providerRefundReference'] ?? ''));
+        $providerRefundedAt = trim((string) ($data['providerRefundedAt'] ?? ''));
+        $adminNote = trim((string) ($data['adminNote'] ?? ''));
+        if ($providerReference === '' || strlen($providerReference) > 150 || $providerRefundedAt === '' || $adminNote === '') {
+            return new JsonResponse([
+                'message' => 'La référence fournisseur, la date du remboursement et la note administrative sont obligatoires.',
+            ], Response::HTTP_BAD_REQUEST);
+        }
+
+        try {
+            $providerRefundedAt = new \DateTimeImmutable($providerRefundedAt);
+        } catch (\Exception|\ValueError) {
+            return new JsonResponse(['message' => 'La date du remboursement fournisseur est invalide.'], Response::HTTP_BAD_REQUEST);
+        }
+
+        try {
+            $result = $this->latePaymentRefundService->markAsRefunded(
+                $id,
+                $providerReference,
+                $providerRefundedAt,
+                $adminNote,
+                $admin,
+            );
+        } catch (\DomainException $exception) {
+            return new JsonResponse(['message' => $exception->getMessage()], Response::HTTP_CONFLICT);
+        }
+
+        $remainingRefunds = $this->refundRequestRepository->count(['status' => RefundRequest::STATUS_PENDING]);
+        $this->badgeBroadcastService->updateRefundCount($remainingRefunds);
+
+        return new JsonResponse([
+            'success' => true,
+            'message' => $result['idempotent'] ? 'Ce remboursement fournisseur était déjà enregistré.' : 'Remboursement fournisseur enregistré.',
+            ...$result,
         ], Response::HTTP_OK);
     }
 
@@ -833,6 +1023,10 @@ class AdminRefundController extends AbstractController
                 throw new \RuntimeException('Réservation introuvable pour cette demande de remboursement.');
             }
 
+            if ($refundRequest->getPaymentLog()?->isLatePaymentRefund()) {
+                throw new \RuntimeException('Ce paiement tardif doit être remboursé auprès du fournisseur et ne peut pas être débité du portefeuille de l’agence.');
+            }
+
             // 👈 SÉCURITÉ : ne jamais rembourser une réservation dont un billet a déjà été validé/embarqué.
             // Un passager qui est monté dans le bus ne peut pas être remboursé.
             $existingTickets = $this->em->getRepository(\App\Entity\Ticket::class)->findBy(['reservation' => $reservation]);
@@ -1124,5 +1318,35 @@ class AdminRefundController extends AbstractController
             $this->em->persist($wallet);
         }
         return $wallet;
+    }
+
+    private function latePaymentDetails(RefundRequest $refundRequest): ?array
+    {
+        $paymentLog = $refundRequest->getPaymentLog();
+        if (!$paymentLog?->isLatePaymentRefund()) {
+            return null;
+        }
+
+        $paidAt = $paymentLog->getProviderPaidAt();
+        $ageStart = $paidAt ?? $paymentLog->getCreatedAt();
+
+        return [
+            'providerReference' => $paymentLog->getProviderReference(),
+            'amount' => (string) $paymentLog->getAmount(),
+            'payerPhone' => $paymentLog->getUser()?->getPhoneNumber()
+                ?? $refundRequest->getRequestedBy()?->getPhoneNumber(),
+            'paidAt' => $paidAt?->format(\DateTimeInterface::ATOM),
+            'reservationExpiredAt' => $paymentLog->getReservationExpiredAt()?->format(\DateTimeInterface::ATOM),
+            'ageHours' => $ageStart
+                ? round(max(0, (new \DateTimeImmutable())->getTimestamp() - $ageStart->getTimestamp()) / 3600, 1)
+                : null,
+            'refundProviderReference' => $refundRequest->getRefundProviderReference(),
+            'refundProviderPaidAt' => $refundRequest->getRefundProviderPaidAt()?->format(\DateTimeInterface::ATOM),
+        ];
+    }
+
+    private function refundType(RefundRequest $refundRequest): string
+    {
+        return $refundRequest->isLatePaymentRefund() ? 'late' : 'normal';
     }
 }

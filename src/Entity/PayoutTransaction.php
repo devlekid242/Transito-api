@@ -4,6 +4,7 @@ namespace App\Entity;
 
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
+use App\Repository\PayoutTransactionRepository;
 
 /**
  * Trace un décaissement mobile money réel (Disbursement API MTN/Airtel)
@@ -17,8 +18,11 @@ use Doctrine\ORM\Mapping as ORM;
  * externe n'est qu'une conséquence à exécuter et dont l'échec doit être
  * visible et rejouable par l'admin (voir PollMobileMoneyPayoutsCommand).
  */
-#[ORM\Entity]
-#[ORM\Table(name: 'payout_transactions')]
+#[ORM\Entity(repositoryClass: PayoutTransactionRepository::class)]
+#[ORM\Table(
+    name: 'payout_transactions',
+    uniqueConstraints: [new ORM\UniqueConstraint(name: 'UNIQ_PAYOUT_ACTIVE_REFUND', columns: ['active_refund_request_id'])],
+)]
 class PayoutTransaction
 {
     public const PURPOSE_REFUND = 'REFUND';
@@ -40,6 +44,9 @@ class PayoutTransaction
     #[ORM\ManyToOne(targetEntity: RefundRequest::class)]
     #[ORM\JoinColumn(name: 'refund_request_id', referencedColumnName: 'id', nullable: true, onDelete: 'SET NULL')]
     private ?RefundRequest $refundRequest = null;
+
+    #[ORM\Column(name: 'active_refund_request_id', nullable: true)]
+    private ?int $activeRefundRequestId = null;
 
     #[ORM\ManyToOne(targetEntity: WithdrawalRequest::class)]
     #[ORM\JoinColumn(name: 'withdrawal_request_id', referencedColumnName: 'id', nullable: true, onDelete: 'SET NULL')]
@@ -80,6 +87,9 @@ class PayoutTransaction
     #[ORM\Column(name: 'processed_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
     private ?\DateTimeImmutable $processedAt = null;
 
+    #[ORM\Column(name: 'stale_alerted_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $staleAlertedAt = null;
+
     public function __construct()
     {
         $this->createdAt = new \DateTimeImmutable();
@@ -92,6 +102,8 @@ class PayoutTransaction
     public function setPurpose(string $purpose): static { $this->purpose = $purpose; return $this; }
     public function getRefundRequest(): ?RefundRequest { return $this->refundRequest; }
     public function setRefundRequest(?RefundRequest $r): static { $this->refundRequest = $r; return $this; }
+    public function getActiveRefundRequestId(): ?int { return $this->activeRefundRequestId; }
+    public function setActiveRefundRequestId(?int $id): static { $this->activeRefundRequestId = $id; return $this; }
     public function getWithdrawalRequest(): ?WithdrawalRequest { return $this->withdrawalRequest; }
     public function setWithdrawalRequest(?WithdrawalRequest $w): static { $this->withdrawalRequest = $w; return $this; }
     public function getOperator(): string { return $this->operator; }
@@ -101,7 +113,16 @@ class PayoutTransaction
     public function getAmount(): string { return $this->amount; }
     public function setAmount(string $amount): static { $this->amount = $amount; return $this; }
     public function getStatus(): string { return $this->status; }
-    public function setStatus(string $status): static { $this->status = $status; return $this; }
+    public function setStatus(string $status): static
+    {
+        $this->status = $status;
+        if ($this->purpose === self::PURPOSE_REFUND) {
+            $this->activeRefundRequestId = $status === self::STATUS_FAILED
+                ? null
+                : $this->refundRequest?->getId();
+        }
+        return $this;
+    }
     public function getProviderReference(): ?string { return $this->providerReference; }
     public function setProviderReference(?string $ref): static { $this->providerReference = $ref; return $this; }
     public function getFailureReason(): ?string { return $this->failureReason; }
@@ -113,4 +134,6 @@ class PayoutTransaction
     public function getCreatedAt(): \DateTimeImmutable { return $this->createdAt; }
     public function getProcessedAt(): ?\DateTimeImmutable { return $this->processedAt; }
     public function setProcessedAt(?\DateTimeImmutable $at): static { $this->processedAt = $at; return $this; }
+    public function getStaleAlertedAt(): ?\DateTimeImmutable { return $this->staleAlertedAt; }
+    public function setStaleAlertedAt(?\DateTimeImmutable $at): static { $this->staleAlertedAt = $at; return $this; }
 }

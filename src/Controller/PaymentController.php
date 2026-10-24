@@ -11,9 +11,9 @@ use App\Entity\Ticket;
 use App\Entity\User;
 use App\Service\DomainStateTransitionService;
 use App\Service\AuditLogger;
-use App\Service\AdminNotificationService;
 use App\Service\NotificationBroadcastService;
 use App\Service\WalletService;
+use App\Service\PaymentSettlementService;
 use App\Service\RescheduleService;
 use App\Service\MobileMoney\MobileMoneyGatewayFactory;
 use Doctrine\ORM\EntityManagerInterface;
@@ -23,7 +23,6 @@ use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Security\Http\Attribute\IsGranted;
-use Doctrine\DBAL\LockMode;
 use App\Service\MobileMoney\Uuid4Generator;
 use App\Service\MobileMoney\MobileMoneyTextSanitizer;
 
@@ -33,12 +32,12 @@ class PaymentController extends AbstractController
     public function __construct(
         private EntityManagerInterface $em,
         private NotificationBroadcastService $notificationBroadcaster,
-        private AdminNotificationService $adminNotificationService,
         private WalletService $walletService,
         private DomainStateTransitionService $stateTransitions,
         private AuditLogger $auditLogger,
         private RescheduleService $rescheduleService,
         private MobileMoneyGatewayFactory $mobileMoneyGatewayFactory,
+        private PaymentSettlementService $paymentSettlementService,
     ) {}
 
 
@@ -282,8 +281,9 @@ class PaymentController extends AbstractController
         $status = strtoupper((string) ($data['status'] ?? ''));
         $amount = $this->normalizeMoneyAmount($data['amount'] ?? null);
         $paidAtRaw = $data['paidAt'] ?? $data['paid_at'] ?? null;
-        if (!$reference || !$providerReference || !$amount || !$paidAtRaw || !in_array($status, ['SUCCESS', 'FAILED'], true)) {
-            return new JsonResponse(['error' => 'reference, providerReference, amount, paidAt and a valid status are required.'], 400);
+        if (!$reference || !$amount || !$paidAtRaw || !in_array($status, ['SUCCESS', 'FAILED'], true)
+            || ($status === 'SUCCESS' && !$providerReference)) {
+            return new JsonResponse(['error' => 'reference, amount, paidAt and a valid status are required; SUCCESS also requires providerReference.'], 400);
         }
 
         // Les reports utilisent un PaymentIntent distinct : ils ne doivent
@@ -345,158 +345,26 @@ class PaymentController extends AbstractController
             return new JsonResponse(['error' => 'Transaction not found.'], 404);
         }
 
-        $reservation = $log->getReservation();
-        if (!$reservation) {
-            return new JsonResponse(['error' => 'Payment is not linked to a reservation.'], 409);
-        }
-
-        $sameProviderLog = $this->em->getRepository(PaymentLog::class)->findOneBy(['providerReference' => (string) $providerReference]);
-        if ($sameProviderLog && $sameProviderLog->getId() !== $log->getId()) {
-            return new JsonResponse(['error' => 'Provider reference already belongs to another payment.'], 409);
-        }
-
-        if (bccomp((string) $log->getAmount(), $amount, 2) !== 0) {
-            return new JsonResponse(['error' => 'Payment amount mismatch.'], 409);
-        }
-
         try {
             $paidAt = new \DateTimeImmutable($paidAtRaw);
         } catch (\Throwable) {
             return new JsonResponse(['error' => 'Invalid paidAt.'], 400);
         }
 
-        $connection = $this->em->getConnection();
-        $connection->beginTransaction();
-        $notification = null;
         try {
-            // Reload under a database lock to make provider retries idempotent.
-            $log = $this->em->createQueryBuilder()
-                ->select('p')
-                ->from(PaymentLog::class, 'p')
-                ->where('p.id = :id')
-                ->setParameter('id', $log->getId())
-                ->getQuery()
-                ->setLockMode(LockMode::PESSIMISTIC_WRITE)
-                ->getSingleResult();
-
-            // Verrouiller aussi la réservation : deux PaymentLog différents ne doivent
-            // jamais pouvoir créditer deux fois la même réservation en parallèle.
-            $reservation = $this->em->getRepository(Reservation::class)->find($reservation->getId(), \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
-            if (!$reservation) {
-                throw new \RuntimeException('Reservation disappeared during payment processing.');
-            }
-
-            // A duplicate webhook est acquitté sans recréditer le wallet.
-            if ($log->getStatus() === 'SUCCESS') {
-                $connection->commit();
-                return new JsonResponse(['success' => true, 'status' => 'SUCCESS', 'idempotent' => true], 200);
-            }
-            if (in_array($log->getStatus(), ['FAILED', 'DUPLICATE'], true)) {
-                $connection->commit();
-                return new JsonResponse(['success' => true, 'status' => $log->getStatus(), 'idempotent' => true], 200);
-            }
-
-            // Les contrôles temporels concernent uniquement un SUCCESS. Un FAILED
-            // reçu après expiration doit quand même pouvoir clôturer proprement
-            // la tentative de paiement.
-            if ($status === 'SUCCESS') {
-                if ($reservation->getPaymentExpiresAt() && $paidAt > \DateTimeImmutable::createFromMutable($reservation->getPaymentExpiresAt())) {
-                    $connection->rollBack();
-                    return new JsonResponse(['error' => 'Payment was completed after the reservation payment window expired.'], 409);
-                }
-                $reservationCreatedAt = $reservation->getCreatedAt();
-                if ($reservationCreatedAt && $paidAt < (new \DateTimeImmutable($reservationCreatedAt->format('c')))->modify('-5 minutes')) {
-                    $connection->rollBack();
-                    return new JsonResponse(['error' => 'Payment timestamp predates the reservation.'], 409);
-                }
-            }
-
-            // Une réservation déjà payée par une autre tentative est un paiement
-            // concurrent : surtout ne pas créditer une deuxième fois. On conserve
-            // la notification opérationnelle via le statut DUPLICATE.
-            if ($reservation->getPaymentStatus() === 'paye') {
-                $log->setProviderReference((string) $providerReference);
-                $log->setRawResponse($rawBody);
-                $log->setProcessedAt(new \DateTime());
-                $log->setStatus('DUPLICATE');
-                $this->em->persist($log);
-                $this->em->flush();
-                $connection->commit();
-                $this->adminNotificationService->notifyEvent(
-                    'Paiement concurrent détecté',
-                    sprintf('Le paiement %s a été reçu alors que la réservation #%d était déjà payée.', $providerReference, $reservation->getId()),
-                    'PAYMENT_DUPLICATE',
-                    ['reservationId' => $reservation->getId(), 'paymentLogId' => $log->getId(), 'providerReference' => $providerReference]
-                );
-                return new JsonResponse(['success' => true, 'status' => 'DUPLICATE'], 200);
-            }
-
-            $log->setProviderReference((string) $providerReference);
-            $log->setRawResponse($rawBody);
-            $log->setProcessedAt(new \DateTime());
-            $log->setStatus($status);
-
-            if ($status === 'FAILED') {
-                $this->stateTransitions->transitionReservationPayment($reservation, 'echoue');
-                $this->em->persist($reservation);
-                $this->em->persist($log);
-                $this->em->flush();
-                $connection->commit();
-                return new JsonResponse(['success' => true, 'status' => 'FAILED'], 200);
-            }
-
-            if (in_array($reservation->getPaymentStatus(), ['annule', 'rembourse'], true)) {
-                $connection->rollBack();
-                return new JsonResponse(['error' => 'Reservation is already cancelled or refunded.'], 409);
-            }
-
-            $this->stateTransitions->transitionReservationPayment($reservation, 'paye');
-            $this->em->persist($reservation);
-            $this->walletService->creditForReservationPayment($reservation);
-            $this->em->persist($log);
-
-            $notification = new Notification();
-            $notification->setRecipientType('user')
-                ->setRecipientId($reservation->getUser()?->getId())
-                ->setTitle('Paiement confirmé')
-                ->setContent(sprintf('Votre paiement pour la réservation #%d a été confirmé.', $reservation->getId()))
-                ->setCategory('PAYMENT');
-            $this->em->persist($notification);
-
-            $this->em->flush();
-            $this->auditLogger->record(
-                'PAYMENT_SUCCEEDED',
-                'PaymentLog',
-                (string) $log->getId(),
-                ['status' => 'PENDING', 'reservationPaymentStatus' => 'en_attente'],
-                ['status' => $log->getStatus(), 'reservationPaymentStatus' => $reservation->getPaymentStatus()],
-                ['source' => 'payment.webhook', 'reservationId' => $reservation->getId(), 'providerReference' => $providerReference, 'amount' => $amount]
+            $result = $this->paymentSettlementService->process(
+                $log,
+                $status,
+                is_string($providerReference) ? $providerReference : null,
+                $amount,
+                $paidAt,
+                $rawBody,
             );
-            $this->em->flush();
-            $connection->commit();
-        } catch (\Throwable $e) {
-            if ($connection->isTransactionActive()) {
-                $connection->rollBack();
-            }
-            throw $e;
+        } catch (\RuntimeException $e) {
+            return new JsonResponse(['error' => $e->getMessage()], 409);
         }
 
-        try {
-            if ($notification) {
-                $this->notificationBroadcaster->broadcast($notification);
-            }
-            $this->adminNotificationService->notifyEvent(
-                'Paiement confirmé',
-                sprintf('Le paiement de la réservation #%d a été confirmé par le prestataire.', $reservation->getId()),
-                'PAYMENT',
-                ['reservationId' => $reservation->getId(), 'paymentLogId' => $log->getId(), 'providerReference' => $providerReference]
-            );
-        } catch (\Throwable) {
-            // Le commit financier est déjà effectué. Une panne Pusher/FCM ne doit
-            // jamais faire croire au prestataire que le paiement a échoué.
-        }
-
-        return new JsonResponse(['success' => true, 'status' => 'SUCCESS'], 200);
+        return new JsonResponse(['success' => true] + $result, 200);
     }
 
     public function history(): JsonResponse
@@ -593,6 +461,13 @@ class PaymentController extends AbstractController
     {
         $log = $this->em->getRepository(PaymentLog::class)->find($id);
         if (!$log) return new JsonResponse(['error' => 'Not found'], 404);
+
+        if ($log->isLatePaymentRefund()) {
+            $connection->rollBack();
+            return new JsonResponse([
+                'error' => 'Ce paiement tardif doit être remboursé auprès du fournisseur, pas débité du portefeuille de l’agence.',
+            ], 409);
+        }
 
         $currentUser = $this->getUser();
         $isOwner = $currentUser instanceof User

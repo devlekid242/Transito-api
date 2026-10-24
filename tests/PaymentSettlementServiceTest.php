@@ -1,0 +1,875 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Tests;
+
+use App\Entity\Agency;
+use App\Entity\AuditLog;
+use App\Entity\PaymentLog;
+use App\Entity\PaymentIntent;
+use App\Entity\RefundRequest;
+use App\Entity\Reservation;
+use App\Entity\Ticket;
+use App\Entity\Trip;
+use App\Entity\User;
+use App\Command\ExpirePendingReservationsCommand;
+use App\Command\PollMobileMoneyPaymentsCommand;
+use App\Controller\Admin\AdminReservationController;
+use App\Repository\AuditLogRepository;
+use App\Repository\AgencyRepository;
+use App\Repository\PaymentLogRepository;
+use App\Repository\ReservationRepository;
+use App\Repository\TicketRepository;
+use App\Repository\TripRepository;
+use App\Repository\UserRepository;
+use App\Service\AdminNotificationService;
+use App\Service\AuditLoggerInterface;
+use App\Service\AuditLogger;
+use App\Service\DomainStateTransitionService;
+use App\Service\JobReportRecorder;
+use App\Service\MobileMoney\MobileMoneyException;
+use App\Service\MobileMoney\MobileMoneyGatewayFactory;
+use App\Service\MobileMoney\MobileMoneyGatewayInterface;
+use App\Service\MobileMoney\MobileMoneyStatus;
+use App\Service\NotificationBroadcastService;
+use App\Service\PaymentSettlementService;
+use App\Service\RescheduleService;
+use App\Service\WalletService;
+use App\Controller\PaymentController;
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\LockMode;
+use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\EntityRepository;
+use Doctrine\ORM\Mapping\ClassMetadata;
+use Doctrine\ORM\Query;
+use Doctrine\ORM\QueryBuilder;
+use Doctrine\Persistence\ManagerRegistry;
+use PHPUnit\Framework\TestCase;
+use Psr\Log\NullLogger;
+use Symfony\Component\Console\Tester\CommandTester;
+use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\RequestStack;
+use Symfony\Component\Serializer\SerializerInterface;
+use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorageInterface;
+use Symfony\Component\Security\Core\Authentication\Token\UsernamePasswordToken;
+use Symfony\Component\Security\Core\Authorization\Voter\VoterInterface;
+use Symfony\Component\Security\Http\Attribute\IsGranted;
+
+final class PaymentSettlementServiceTest extends TestCase
+{
+    public function testAdminReservationUpdateRejectsPaidStatus(): void
+    {
+        foreach ([
+            ['en_attente', 'PAID'],
+            ['en_attente', 'FAILED'],
+            ['en_attente', 'CANCELLED'],
+            ['paye', 'CANCELLED'],
+            ['paye', 'REFUNDED'],
+            ['paye', 'NO_SHOW'],
+            ['echoue', 'CANCELLED'],
+            ['annule', 'REFUNDED'],
+        ] as [$currentStatus, $status]) {
+            $harness = $this->createHarness($currentStatus);
+            $repository = $this->createMock(ReservationRepository::class);
+            $repository->method('find')->with(1)->willReturn($harness['reservation']);
+            $controller = $this->createAdminReservationController($harness, new MobileMoneyStatus(MobileMoneyStatus::PENDING), $repository);
+
+            $response = $controller->update(1, new Request(content: json_encode(['paymentStatus' => $status], JSON_THROW_ON_ERROR)));
+
+            self::assertSame(409, $response->getStatusCode(), 'Expected a status change to be rejected: ' . $status);
+            self::assertSame($currentStatus, $harness['reservation']->getPaymentStatus());
+        }
+    }
+
+    public function testAdminReservationUpdateRejectsReservationStatusAndFinancialFields(): void
+    {
+        foreach ([
+            ['status' => 'CANCELLED'],
+            ['reservationStatus' => 'FAILED'],
+            ['payment_status' => 'PAID'],
+            ['tickets' => [['id' => 1, 'status' => 'CANCELLED']]],
+            ['paymentMethod' => 'CASH'],
+            ['totalAmount' => 1],
+            ['tripId' => 2],
+        ] as $payload) {
+            $harness = $this->createHarness('en_attente');
+            $harness['reservation']->getTickets()->add($harness['ticket']);
+            $repository = $this->createMock(ReservationRepository::class);
+            $repository->method('find')->with(1)->willReturn($harness['reservation']);
+            $controller = $this->createAdminReservationController($harness, new MobileMoneyStatus(MobileMoneyStatus::PENDING), $repository);
+
+            $response = $controller->update(1, new Request(content: json_encode($payload, JSON_THROW_ON_ERROR)));
+
+            self::assertSame(409, $response->getStatusCode());
+            self::assertSame('en_attente', $harness['reservation']->getPaymentStatus());
+            self::assertSame('1250.00', $harness['reservation']->getTotalAmount());
+        }
+    }
+
+    public function testAdminReservationUpdateAllowsSameStatusAndPassengerDetails(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        $harness['reservation']->getTickets()->add($harness['ticket']);
+        $repository = $this->createMock(ReservationRepository::class);
+        $repository->method('find')->with(1)->willReturn($harness['reservation']);
+        $controller = $this->createAdminReservationController($harness, new MobileMoneyStatus(MobileMoneyStatus::PENDING), $repository);
+
+        $response = $controller->update(1, new Request(content: json_encode([
+            'paymentStatus' => 'PENDING',
+            'passengerName' => 'Updated Passenger',
+            'passengerPhone' => '+242060000001',
+            'passengerCni' => 'CNI-001',
+        ], JSON_THROW_ON_ERROR)));
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame('en_attente', $harness['reservation']->getPaymentStatus());
+        self::assertSame('Updated Passenger', $harness['ticket']->getPassengerName());
+        self::assertSame('+242060000001', $harness['ticket']->getPassengerPhone());
+        self::assertSame('CNI-001', $harness['ticket']->getPassengerCni());
+    }
+
+    public function testAdminReservationUpdateRejectsNotesWithoutAReservationNotesField(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        $repository = $this->createMock(ReservationRepository::class);
+        $repository->method('find')->with(1)->willReturn($harness['reservation']);
+        $controller = $this->createAdminReservationController($harness, new MobileMoneyStatus(MobileMoneyStatus::PENDING), $repository);
+
+        $response = $controller->update(1, new Request(content: '{"notes":"Support note"}'));
+
+        self::assertSame(400, $response->getStatusCode());
+    }
+
+    public function testAdminCancellationOfPaidReservationCreatesPendingRefundAndReleasesSeats(): void
+    {
+        $harness = $this->createHarness('paye');
+        $harness['ticket']->setQrCodeToken('qr-token');
+        $harness['reservation']->getTickets()->add($harness['ticket']);
+        $harness['wallet']->expects(self::never())->method('creditForReservationPayment');
+        $harness['wallet']->expects(self::never())->method('debitForRefund');
+        $tripRepository = $this->createMock(TripRepository::class);
+        $tripRepository->method('find')->with(1, LockMode::PESSIMISTIC_WRITE)->willReturn($harness['trip']);
+        $controller = $this->createAdminReservationController(
+            $harness,
+            new MobileMoneyStatus(MobileMoneyStatus::PENDING),
+            null,
+            null,
+            $tripRepository,
+        );
+
+        $response = $controller->cancel(1, new Request(content: '{"reason":"Support cancellation","refund":false}'));
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame('annule', $harness['reservation']->getPaymentStatus());
+        self::assertSame('annule', $harness['ticket']->getStatus());
+        self::assertNull($harness['ticket']->getQrCodeToken());
+        self::assertSame(0, $harness['trip']->getSeatsReserved());
+        self::assertCount(1, $harness['refundRequests']);
+        self::assertSame(RefundRequest::STATUS_PENDING, $harness['refundRequests'][0]->getStatus());
+        self::assertSame('REFUND_PENDING', $harness['refundRequests'][0]->getPaymentLog()->getStatus());
+        self::assertSame('750.00', $harness['refundRequests'][0]->getRequestedAmount());
+    }
+
+    public function testAdminCancellationOfUnpaidReservationDoesNotCreateRefund(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        $harness['reservation']->getTickets()->add($harness['ticket']);
+        $harness['wallet']->expects(self::never())->method('creditForReservationPayment');
+        $harness['wallet']->expects(self::never())->method('debitForRefund');
+        $tripRepository = $this->createMock(TripRepository::class);
+        $tripRepository->method('find')->with(1, LockMode::PESSIMISTIC_WRITE)->willReturn($harness['trip']);
+        $controller = $this->createAdminReservationController(
+            $harness,
+            new MobileMoneyStatus(MobileMoneyStatus::PENDING),
+            null,
+            null,
+            $tripRepository,
+        );
+
+        $response = $controller->cancel(1, new Request(content: '{}'));
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame('annule', $harness['reservation']->getPaymentStatus());
+        self::assertSame('annule', $harness['ticket']->getStatus());
+        self::assertNull($harness['ticket']->getQrCodeToken());
+        self::assertSame(0, $harness['trip']->getSeatsReserved());
+        self::assertSame([], $harness['refundRequests']);
+    }
+
+    public function testAdminCreatedReservationIgnoresLegacyPaymentLogLinkAndRemainsPending(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        $user = (new User())->setFullName('Test User')->setPhoneNumber('0000000000');
+        $trip = new Trip();
+        $userRepository = $this->createMock(UserRepository::class);
+        $userRepository->method('find')->with(7)->willReturn($user);
+        $tripRepository = $this->createMock(TripRepository::class);
+        $tripRepository->method('find')->with(9)->willReturn($trip);
+        $paymentLogRepository = $this->createMock(PaymentLogRepository::class);
+        $paymentLogRepository->expects(self::never())->method('find');
+        $paymentLogRepository->method('findBy')->willReturn([]);
+        $createdReservation = null;
+        $harness['entityManager']->expects(self::any())
+            ->method('persist')
+            ->willReturnCallback(static function (object $entity) use (&$createdReservation): void {
+                if ($entity instanceof Reservation) {
+                    $createdReservation = $entity;
+                }
+            });
+        $harness['entityManager']->expects(self::any())
+            ->method('flush')
+            ->willReturnCallback(static function () use (&$createdReservation): void {
+                if ($createdReservation && $createdReservation->getId() === null) {
+                    (new \ReflectionProperty(Reservation::class, 'id'))->setValue($createdReservation, 1);
+                }
+            });
+        $controller = $this->createAdminReservationController(
+            $harness,
+            new MobileMoneyStatus(MobileMoneyStatus::PENDING),
+            null,
+            $userRepository,
+            $tripRepository,
+            $paymentLogRepository,
+        );
+
+        $response = $controller->create(new Request(content: json_encode([
+            'userId' => 7,
+            'tripId' => 9,
+            'totalAmount' => 1250,
+            'paymentMethod' => 'MTN_MOMO',
+            'seatNumbers' => [1],
+            'existingPaymentLogId' => 42,
+        ], JSON_THROW_ON_ERROR)));
+
+        self::assertSame(201, $response->getStatusCode());
+        self::assertInstanceOf(Reservation::class, $createdReservation);
+        self::assertSame('en_attente', $createdReservation->getPaymentStatus());
+    }
+
+    public function testAdminVerificationUsesProviderProofAndCentralSuccessTransition(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        $harness['wallet']->expects(self::once())->method('creditForReservationPayment')->with($harness['reservation']);
+        $gateway = $this->createMock(MobileMoneyGatewayInterface::class);
+        $gateway->method('getOperatorCode')->willReturn('MTN_MOMO');
+        $gateway->expects(self::once())
+            ->method('getCollectionStatus')
+            ->with('internal-reference')
+            ->willReturn(new MobileMoneyStatus(MobileMoneyStatus::SUCCESS, 'provider-ref'));
+        $audit = $this->createMock(AuditLoggerInterface::class);
+        $audit->expects(self::exactly(2))->method('record')->willReturn(new AuditLog());
+        $controller = $this->createAdminReservationController(
+            $harness,
+            new MobileMoneyStatus(MobileMoneyStatus::PENDING),
+            null,
+            null,
+            null,
+            null,
+            $gateway,
+            $audit,
+        );
+
+        $response = $controller->verifyPayment(1);
+        $replayResponse = $controller->verifyPayment(1);
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame(200, $replayResponse->getStatusCode());
+        self::assertSame('paye', $harness['reservation']->getPaymentStatus());
+        self::assertSame('SUCCESS', $harness['log']->getStatus());
+        self::assertTrue(json_decode($replayResponse->getContent(), true)['data']['idempotent']);
+    }
+
+    public function testAdminVerificationAppliesProviderFailureAndPendingWithoutWalletCredit(): void
+    {
+        foreach ([
+            [new MobileMoneyStatus(MobileMoneyStatus::FAILED, reason: 'operator_rejected'), 'echoue', 'FAILED'],
+            [new MobileMoneyStatus(MobileMoneyStatus::PENDING), 'en_attente', 'PENDING'],
+        ] as [$providerStatus, $expectedReservationStatus, $expectedLogStatus]) {
+            $harness = $this->createHarness('en_attente');
+            $harness['wallet']->expects(self::never())->method('creditForReservationPayment');
+            $gateway = $this->createGateway($providerStatus);
+            $controller = $this->createAdminReservationController($harness, $providerStatus, null, null, null, null, $gateway);
+
+            $response = $controller->verifyPayment(1);
+
+            self::assertSame(200, $response->getStatusCode());
+            self::assertSame($expectedReservationStatus, $harness['reservation']->getPaymentStatus());
+            self::assertSame($expectedLogStatus, $harness['log']->getStatus());
+        }
+    }
+
+    public function testAdminVerificationRoutesLateSuccessToRefundWithoutAgencyCredit(): void
+    {
+        $harness = $this->createHarness('annule');
+        $harness['log']->setStatus('FAILED')->setReservationExpiredAt(new \DateTime('-5 minutes'));
+        $harness['wallet']->expects(self::never())->method('creditForReservationPayment');
+        $gateway = $this->createGateway(new MobileMoneyStatus(MobileMoneyStatus::SUCCESS, 'provider-ref'));
+        $controller = $this->createAdminReservationController(
+            $harness,
+            new MobileMoneyStatus(MobileMoneyStatus::PENDING),
+            null,
+            null,
+            null,
+            null,
+            $gateway,
+        );
+
+        $response = $controller->verifyPayment(1);
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame('annule', $harness['reservation']->getPaymentStatus());
+        self::assertSame('REFUND_PENDING', $harness['log']->getStatus());
+        self::assertCount(1, $harness['refundRequests']);
+    }
+
+    public function testAdminPaymentVerificationIsSuperAdminOnly(): void
+    {
+        $attributes = (new \ReflectionMethod(AdminReservationController::class, 'verifyPayment'))
+            ->getAttributes(IsGranted::class);
+
+        self::assertCount(1, $attributes);
+        self::assertSame(\App\Security\AdminRoleVoter::SUPER, $attributes[0]->newInstance()->attribute);
+
+        $voter = new \App\Security\AdminRoleVoter();
+        $moderationUser = (new User())->setAdmin(
+            (new \App\Entity\Admin())->setStatus('active')->setAdminRole('MODERATION_ADMIN')
+        );
+        $superAdminUser = (new User())->setAdmin(
+            (new \App\Entity\Admin())->setStatus('active')->setAdminRole('SUPER_ADMIN')
+        );
+        self::assertSame(
+            VoterInterface::ACCESS_DENIED,
+            $voter->vote(new UsernamePasswordToken($moderationUser, 'main', ['ROLE_ADMIN']), null, [\App\Security\AdminRoleVoter::SUPER]),
+        );
+        self::assertSame(
+            VoterInterface::ACCESS_GRANTED,
+            $voter->vote(new UsernamePasswordToken($superAdminUser, 'main', ['ROLE_ADMIN']), null, [\App\Security\AdminRoleVoter::SUPER]),
+        );
+    }
+
+    private function createAdminReservationController(
+        array $harness,
+        MobileMoneyStatus $defaultStatus,
+        ?ReservationRepository $reservationRepository = null,
+        ?UserRepository $userRepository = null,
+        ?TripRepository $tripRepository = null,
+        ?PaymentLogRepository $paymentLogRepository = null,
+        ?MobileMoneyGatewayInterface $gateway = null,
+        ?AuditLoggerInterface $auditLogger = null,
+    ): AdminReservationController {
+        if ($reservationRepository === null) {
+            $reservationRepository = $this->createMock(ReservationRepository::class);
+            $reservationRepository->method('find')->willReturn($harness['reservation']);
+        }
+        $userRepository ??= $this->createMock(UserRepository::class);
+        if ($tripRepository === null) {
+            $tripRepository = $this->createMock(TripRepository::class);
+            $tripRepository->method('find')->willReturn($harness['trip']);
+        }
+        if ($paymentLogRepository === null) {
+            $paymentLogRepository = $this->createMock(PaymentLogRepository::class);
+            $paymentLogRepository->method('findBy')->willReturn([$harness['log']]);
+        }
+        if ($auditLogger === null) {
+            $auditLogger = $this->createMock(AuditLoggerInterface::class);
+            $auditLogger->method('record')->willReturn(new AuditLog());
+        }
+
+        $serializer = $this->createMock(SerializerInterface::class);
+        $serializer->method('serialize')->willReturnCallback(
+            static fn (mixed $data): string => json_encode($data, JSON_THROW_ON_ERROR),
+        );
+        $controller = new AdminReservationController(
+            $harness['entityManager'],
+            $serializer,
+            $reservationRepository,
+            $paymentLogRepository,
+            $userRepository,
+            $this->createMock(AgencyRepository::class),
+            $tripRepository,
+            $this->createMock(TicketRepository::class),
+            new DomainStateTransitionService(),
+            $this->createMock(AdminNotificationService::class),
+            $this->createMock(\App\Service\SidebarBadgeBroadcastService::class),
+            $this->createFactory($gateway ?? $this->createGateway($defaultStatus)),
+            $harness['service'],
+            $auditLogger,
+        );
+        $container = new ContainerBuilder();
+        $container->set('serializer', $serializer);
+        $adminUser = (new User())->setRoles(['ROLE_ADMIN']);
+        $tokenStorage = $this->createMock(TokenStorageInterface::class);
+        $tokenStorage->method('getToken')->willReturn(new UsernamePasswordToken($adminUser, 'main', ['ROLE_ADMIN']));
+        $container->set('security.token_storage', $tokenStorage);
+        $controller->setContainer($container);
+
+        return $controller;
+    }
+
+    public function testOnTimeSuccessUsesCentralTransitionAndCreditsAgency(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        $harness['wallet']->expects(self::once())
+            ->method('creditForReservationPayment')
+            ->with($harness['reservation']);
+
+        $result = $harness['service']->process(
+            $harness['log'],
+            'SUCCESS',
+            'provider-ref',
+            '1250.00',
+            new \DateTimeImmutable(),
+            '{"status":"SUCCESS"}',
+        );
+
+        self::assertSame(['status' => 'SUCCESS'], $result);
+        self::assertSame('paye', $harness['reservation']->getPaymentStatus());
+        self::assertSame('SUCCESS', $harness['log']->getStatus());
+        self::assertNotNull($harness['log']->getProviderPaidAt());
+    }
+
+    public function testProviderFailureDoesNotCreateRefundRequest(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        $harness['wallet']->expects(self::never())->method('creditForReservationPayment');
+
+        $result = $harness['service']->process(
+            $harness['log'],
+            'FAILED',
+            null,
+            '1250.00',
+            new \DateTimeImmutable(),
+            '{"status":"FAILED"}',
+        );
+
+        self::assertSame(['status' => 'FAILED'], $result);
+        self::assertSame('echoue', $harness['reservation']->getPaymentStatus());
+        self::assertSame('FAILED', $harness['log']->getStatus());
+        self::assertSame([], $harness['refundRequests']);
+    }
+
+    public function testLateSuccessCreatesOneRefundRequestWithoutCreditingOrReopeningReservation(): void
+    {
+        $harness = $this->createHarness('annule');
+        $harness['reservation']->setPaymentExpiresAt(new \DateTime('-10 minutes'));
+        $harness['wallet']->expects(self::never())->method('creditForReservationPayment');
+        $harness['adminNotifications']->expects(self::once())->method('notifyEvent');
+
+        $first = $harness['service']->process(
+            $harness['log'],
+            'SUCCESS',
+            'provider-ref',
+            '1250.00',
+            new \DateTimeImmutable(),
+            '{"status":"SUCCESS","amount":"1250.00"}',
+        );
+        $second = $harness['service']->process(
+            $harness['log'],
+            'SUCCESS',
+            'provider-ref',
+            '1250.00',
+            new \DateTimeImmutable(),
+            '{"status":"SUCCESS","amount":"1250.00"}',
+        );
+
+        self::assertSame('REFUND_PENDING', $first['status']);
+        self::assertSame('REFUND_PENDING', $second['status']);
+        self::assertSame('annule', $harness['reservation']->getPaymentStatus());
+        self::assertSame('REFUND_PENDING', $harness['log']->getStatus());
+        self::assertSame('provider-ref', $harness['log']->getProviderReference());
+        self::assertNotNull($harness['log']->getProviderPaidAt());
+        self::assertNotNull($harness['log']->getLateRefundNotifiedAt());
+        self::assertCount(1, $harness['refundRequests']);
+        self::assertSame($harness['log'], $harness['refundRequests'][0]->getPaymentLog());
+        self::assertSame('provider-ref', $harness['refundRequests'][0]->getProviderReference());
+        self::assertSame('1250.00', $harness['refundRequests'][0]->getRequestedAmount());
+    }
+
+    public function testLateSuccessWebhookAcknowledgesOnlyAfterCreatingRefundRequest(): void
+    {
+        $harness = $this->createHarness('annule');
+        $harness['wallet']->expects(self::never())->method('creditForReservationPayment');
+        $harness['adminNotifications']->expects(self::once())
+            ->method('notifyEvent')
+            ->willReturnCallback(function () use ($harness): void {
+                self::assertTrue($harness['commitState']->committed);
+            });
+        $controller = new PaymentController(
+            $harness['entityManager'],
+            $this->createMock(NotificationBroadcastService::class),
+            $harness['wallet'],
+            new DomainStateTransitionService(),
+            $harness['auditLogger'],
+            new RescheduleService($harness['entityManager'], $harness['wallet'], $harness['auditLogger']),
+            $this->createFactory($this->createGateway(new MobileMoneyStatus(MobileMoneyStatus::PENDING))),
+            $harness['service'],
+        );
+
+        $secretName = 'TRANSITO_PAYMENT_WEBHOOK_SECRET';
+        $previousSecret = $_ENV[$secretName] ?? null;
+        $hadPreviousSecret = array_key_exists($secretName, $_ENV);
+        $testKey = bin2hex(random_bytes(32));
+        $_ENV[$secretName] = $testKey;
+        $timestamp = (string) time();
+        $body = json_encode([
+            'reference' => 'internal-reference',
+            'providerReference' => 'provider-ref',
+            'status' => 'SUCCESS',
+            'amount' => '1250.00',
+            'paidAt' => (new \DateTimeImmutable())->format(\DateTimeInterface::ATOM),
+        ], JSON_THROW_ON_ERROR);
+        $request = Request::create('/api/payments/webhook', 'POST', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_X_TRANSITO_SIGNATURE' => hash_hmac('sha256', $timestamp . '.' . $body, $testKey),
+            'HTTP_X_TRANSITO_TIMESTAMP' => $timestamp,
+        ], $body);
+
+        try {
+            $response = $controller->webhook($request);
+        } finally {
+            if ($hadPreviousSecret) {
+                $_ENV[$secretName] = $previousSecret;
+            } else {
+                unset($_ENV[$secretName]);
+            }
+        }
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame('REFUND_PENDING', json_decode((string) $response->getContent(), true)['status']);
+        self::assertSame('annule', $harness['reservation']->getPaymentStatus());
+        self::assertCount(1, $harness['refundRequests']);
+    }
+
+    public function testFinalProviderSuccessConfirmsReservationInsteadOfExpiringIt(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        $createdAt = new \DateTime('-30 minutes');
+        $createdAtProperty = new \ReflectionProperty(Reservation::class, 'createdAt');
+        $createdAtProperty->setValue($harness['reservation'], $createdAt);
+        $harness['reservation']->setPaymentExpiresAt(new \DateTime('-1 minute'));
+        $gateway = $this->createGateway(new MobileMoneyStatus(
+            MobileMoneyStatus::SUCCESS,
+            'provider-ref',
+        ));
+
+        $command = new ExpirePendingReservationsCommand(
+            $harness['entityManager'],
+            $this->createMock(NotificationBroadcastService::class),
+            new JobReportRecorder($harness['entityManager']),
+            $this->createFactory($gateway),
+            $harness['service'],
+            new NullLogger(),
+            3,
+        );
+        $tester = new CommandTester($command);
+        $tester->execute([]);
+
+        self::assertSame('paye', $harness['reservation']->getPaymentStatus());
+        self::assertSame('SUCCESS', $harness['log']->getStatus());
+        self::assertNull($harness['log']->getReservationExpiredAt());
+        self::assertSame('en_attente', $harness['ticket']->getStatus());
+        self::assertSame(1, $harness['trip']->getSeatsReserved());
+        self::assertStringContainsString('0 réservation(s) expirée(s)', $tester->getDisplay());
+    }
+
+    public function testProviderFailureExpiresReservationWithKnownStatus(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        $harness['reservation']->setPaymentExpiresAt(new \DateTime('-1 minute'));
+        $gateway = $this->createGateway(new MobileMoneyStatus(MobileMoneyStatus::FAILED));
+        $command = new ExpirePendingReservationsCommand(
+            $harness['entityManager'],
+            $this->createMock(NotificationBroadcastService::class),
+            new JobReportRecorder($harness['entityManager']),
+            $this->createFactory($gateway),
+            $harness['service'],
+            new NullLogger(),
+            3,
+        );
+
+        $tester = new CommandTester($command);
+        $tester->execute([]);
+
+        self::assertSame('echoue', $harness['reservation']->getPaymentStatus(), $tester->getDisplay());
+        self::assertSame('FAILED', $harness['log']->getStatus());
+        self::assertFalse($harness['reservation']->isPaymentStatusUnknown());
+        self::assertFalse($harness['log']->isExpirationStatusUnknown());
+        self::assertNotNull($harness['log']->getReservationExpiredAt());
+        self::assertSame('annule', $harness['ticket']->getStatus());
+        self::assertSame(0, $harness['trip']->getSeatsReserved());
+    }
+
+    public function testStatusLookupErrorsAreDeferredThenExpireWithUnknownMarker(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        $harness['reservation']->setPaymentExpiresAt(new \DateTime('-1 minute'));
+        $gateway = $this->createMock(MobileMoneyGatewayInterface::class);
+        $gateway->method('getOperatorCode')->willReturn('MTN_MOMO');
+        $gateway->expects(self::exactly(2))
+            ->method('getCollectionStatus')
+            ->willThrowException(new MobileMoneyException('Provider status is unavailable.'));
+        $factory = $this->createFactory($gateway);
+
+        $firstCommand = new ExpirePendingReservationsCommand(
+            $harness['entityManager'],
+            $this->createMock(NotificationBroadcastService::class),
+            new JobReportRecorder($harness['entityManager']),
+            $factory,
+            $harness['service'],
+            new NullLogger(),
+            2,
+        );
+        $firstRun = new CommandTester($firstCommand);
+        $firstRun->execute(['--max-checks' => 2]);
+        self::assertSame('en_attente', $harness['reservation']->getPaymentStatus());
+        self::assertSame(1, $harness['log']->getExpirationCheckAttempts());
+        self::assertStringContainsString('0 réservation(s) expirée(s), 1 reportée(s)', $firstRun->getDisplay());
+
+        $secondCommand = new ExpirePendingReservationsCommand(
+            $harness['entityManager'],
+            $this->createMock(NotificationBroadcastService::class),
+            new JobReportRecorder($harness['entityManager']),
+            $factory,
+            $harness['service'],
+            new NullLogger(),
+            2,
+        );
+        (new CommandTester($secondCommand))->execute(['--max-checks' => 2]);
+
+        self::assertSame('echoue', $harness['reservation']->getPaymentStatus());
+        self::assertTrue($harness['reservation']->isPaymentStatusUnknown());
+        self::assertSame(2, $harness['log']->getExpirationCheckAttempts());
+        self::assertSame('FAILED', $harness['log']->getStatus());
+        self::assertTrue($harness['log']->isExpirationStatusUnknown());
+        self::assertNotNull($harness['log']->getReservationExpiredAt());
+        self::assertSame('annule', $harness['ticket']->getStatus());
+        self::assertSame(0, $harness['trip']->getSeatsReserved());
+    }
+
+    public function testPollingLateSuccessCreatesRefundRequestWithoutAgencyCredit(): void
+    {
+        $harness = $this->createHarness('echoue');
+        $harness['log']->setReservationExpiredAt(new \DateTime('-5 minutes'));
+        $harness['log']->setStatus('FAILED');
+        $harness['wallet']->expects(self::never())->method('creditForReservationPayment');
+        $gateway = $this->createGateway(new MobileMoneyStatus(MobileMoneyStatus::SUCCESS, 'provider-ref'));
+        $command = new PollMobileMoneyPaymentsCommand(
+            $harness['entityManager'],
+            $this->createFactory($gateway),
+            $harness['service'],
+            new JobReportRecorder($harness['entityManager']),
+            1440,
+        );
+
+        (new CommandTester($command))->execute([]);
+
+        self::assertSame('REFUND_PENDING', $harness['log']->getStatus());
+        self::assertSame('echoue', $harness['reservation']->getPaymentStatus());
+        self::assertCount(1, $harness['refundRequests']);
+    }
+
+    /**
+     * @return array{
+     *   service: PaymentSettlementService,
+     *   reservation: Reservation,
+     *   log: PaymentLog,
+     *   ticket: Ticket,
+     *   trip: Trip,
+     *   wallet: WalletService&\PHPUnit\Framework\MockObject\MockObject,
+     *   adminNotifications: AdminNotificationService&\PHPUnit\Framework\MockObject\MockObject,
+     *   auditLogger: AuditLogger,
+     *   entityManager: EntityManagerInterface&\PHPUnit\Framework\MockObject\MockObject,
+     *   commitState: \stdClass,
+     *   refundRequests: array<int, RefundRequest>
+     * }
+     */
+    private function createHarness(string $reservationStatus): array
+    {
+        $agency = new Agency();
+        $trip = new Trip();
+        $trip->setAgency($agency);
+        $trip->setSeatsReserved(1);
+        (new \ReflectionProperty(Trip::class, 'id'))->setValue($trip, 1);
+        $reservation = (new Reservation())
+            ->setUser(new User())
+            ->setTrip($trip)
+            ->setTotalAmount('1250.00')
+            ->setPaymentStatus($reservationStatus);
+        $ticket = (new Ticket())
+            ->setReservation($reservation)
+            ->setStatus('en_attente');
+        (new \ReflectionProperty(Ticket::class, 'id'))->setValue($ticket, 1);
+
+        $log = (new PaymentLog())
+            ->setReservation($reservation)
+            ->setAmount('1250.00')
+            ->setOperator('MTN_MOMO')
+            ->setReference('internal-reference')
+            ->setStatus('PENDING');
+        (new \ReflectionProperty(Reservation::class, 'id'))->setValue($reservation, 1);
+        (new \ReflectionProperty(PaymentLog::class, 'id'))->setValue($log, 1);
+
+        $connection = $this->createMock(Connection::class);
+        $connection->expects(self::any())->method('beginTransaction');
+        $commitState = (object) ['committed' => false];
+        $connection->expects(self::any())->method('commit')->willReturnCallback(
+            static function () use ($commitState): void {
+                $commitState->committed = true;
+            }
+        );
+
+        $query = $this->createMock(Query::class);
+        $query->method('setLockMode')->willReturnSelf();
+        $query->method('getSingleResult')->willReturn($log);
+        $queryBuilder = $this->createMock(QueryBuilder::class);
+        $queryBuilder->method('select')->willReturnSelf();
+        $queryBuilder->method('from')->willReturnSelf();
+        $queryBuilder->method('where')->willReturnSelf();
+        $queryBuilder->method('setParameter')->willReturnSelf();
+        $queryBuilder->method('getQuery')->willReturn($query);
+
+        $paymentLogRepository = $this->createMock(EntityRepository::class);
+        $paymentLogRepository->method('findOneBy')->willReturnCallback(
+            static function (array $criteria) use ($log, $reservation): ?PaymentLog {
+                if (isset($criteria['providerReference']) && $criteria['providerReference'] === $log->getProviderReference()) {
+                    return $log;
+                }
+                if (isset($criteria['reference']) && $criteria['reference'] === $log->getReference()) {
+                    return $log;
+                }
+                return isset($criteria['reservation']) && $criteria['reservation'] === $reservation ? $log : null;
+            }
+        );
+        $paymentLogRepository->method('find')->willReturn($log);
+        $paymentLogQuery = $this->resultQueryBuilder([$log]);
+        $paymentLogRepository->method('createQueryBuilder')->willReturn($paymentLogQuery);
+        $reservationRepository = $this->createMock(EntityRepository::class);
+        $reservationRepository->method('find')->willReturn($reservation);
+        $reservationRepository->method('createQueryBuilder')->willReturn($this->resultQueryBuilder([$reservation]));
+        $ticketRepository = $this->createMock(EntityRepository::class);
+        $ticketRepository->method('findBy')->willReturn([$ticket]);
+        $tripRepository = $this->createMock(EntityRepository::class);
+        $tripRepository->method('find')->willReturn($trip);
+        $paymentIntentRepository = $this->createMock(EntityRepository::class);
+        $paymentIntentRepository->method('findOneBy')->willReturn(null);
+
+        $refundRequests = [];
+        $refundRequestRepository = $this->createMock(EntityRepository::class);
+        $refundRequestRepository->method('findOneBy')->willReturnCallback(
+            static function (array $criteria) use (&$refundRequests): ?RefundRequest {
+                foreach ($refundRequests as $refundRequest) {
+                    if (
+                        (isset($criteria['paymentLog']) && $criteria['paymentLog'] === $refundRequest->getPaymentLog())
+                        || (isset($criteria['providerReference']) && $criteria['providerReference'] === $refundRequest->getProviderReference())
+                    ) {
+                        return $refundRequest;
+                    }
+                }
+                return null;
+            }
+        );
+
+        $entityManager = $this->createMock(EntityManagerInterface::class);
+        $entityManager->method('getConnection')->willReturn($connection);
+        $entityManager->method('createQueryBuilder')->willReturn($queryBuilder);
+        $entityManager->method('getRepository')->willReturnCallback(
+            static function (string $class) use (
+                $paymentLogRepository,
+                $reservationRepository,
+                $refundRequestRepository,
+                $paymentIntentRepository,
+                $ticketRepository,
+                $tripRepository,
+            ): EntityRepository {
+                return match ($class) {
+                PaymentLog::class => $paymentLogRepository,
+                Reservation::class => $reservationRepository,
+                RefundRequest::class => $refundRequestRepository,
+                PaymentIntent::class => $paymentIntentRepository,
+                \App\Entity\Ticket::class => $ticketRepository,
+                Trip::class => $tripRepository,
+                default => throw new \LogicException('Unexpected repository: ' . $class),
+                };
+            }
+        );
+        $entityManager->method('persist')->willReturnCallback(
+            static function (object $entity) use (&$refundRequests): void {
+                if ($entity instanceof RefundRequest && !in_array($entity, $refundRequests, true)) {
+                    $refundRequests[] = $entity;
+                }
+            }
+        );
+        $entityManager->method('getClassMetadata')->with(AuditLog::class)->willReturn(new ClassMetadata(AuditLog::class));
+
+        $wallet = $this->createMock(WalletService::class);
+        $adminNotifications = $this->createMock(AdminNotificationService::class);
+        $managerRegistry = $this->createMock(ManagerRegistry::class);
+        $managerRegistry->method('getManagerForClass')->with(AuditLog::class)->willReturn($entityManager);
+        $auditRepository = new AuditLogRepository($managerRegistry);
+        $auditLogger = new AuditLogger(
+            $auditRepository,
+            $this->createMock(TokenStorageInterface::class),
+            new RequestStack(),
+        );
+
+        return [
+            'service' => new PaymentSettlementService(
+                $entityManager,
+                new DomainStateTransitionService(),
+                $wallet,
+                $this->createMock(NotificationBroadcastService::class),
+                $adminNotifications,
+                $auditLogger,
+            ),
+            'reservation' => $reservation,
+            'log' => $log,
+            'ticket' => $ticket,
+            'trip' => $trip,
+            'wallet' => $wallet,
+            'adminNotifications' => $adminNotifications,
+            'auditLogger' => $auditLogger,
+            'entityManager' => $entityManager,
+            'commitState' => $commitState,
+            'refundRequests' => &$refundRequests,
+        ];
+    }
+
+    private function createFactory(MobileMoneyGatewayInterface $gateway): MobileMoneyGatewayFactory
+    {
+        return new MobileMoneyGatewayFactory(
+            [$gateway],
+            'dev',
+            'https://sandbox.example.invalid',
+            'sandbox',
+            'EUR',
+            new NullLogger(),
+        );
+    }
+
+    /**
+     * @param array<int, object> $results
+     */
+    private function resultQueryBuilder(array $results): QueryBuilder
+    {
+        $query = $this->createMock(Query::class);
+        $query->method('getResult')->willReturn($results);
+        $builder = $this->createMock(QueryBuilder::class);
+        foreach (['where', 'orWhere', 'andWhere', 'leftJoin', 'setParameter', 'orderBy'] as $method) {
+            $builder->method($method)->willReturnSelf();
+        }
+        $builder->method('getQuery')->willReturn($query);
+
+        return $builder;
+    }
+
+    private function createGateway(MobileMoneyStatus $status): MobileMoneyGatewayInterface
+    {
+        $gateway = $this->createMock(MobileMoneyGatewayInterface::class);
+        $gateway->method('getOperatorCode')->willReturn('MTN_MOMO');
+        $gateway->method('getCollectionStatus')->willReturn($status);
+
+        return $gateway;
+    }
+}

@@ -87,7 +87,7 @@ class Trip
     #[Groups(['trip:read', 'reservation:read'])]
     private ?int $id = null;
 
-    #[ORM\ManyToOne(targetEntity: Agency::class)]
+    #[ORM\ManyToOne(targetEntity: Agency::class, inversedBy: 'trips')]
     #[ORM\JoinColumn(name: 'agency_id', referencedColumnName: 'id', nullable: false, onDelete: 'CASCADE')]
     #[Assert\NotNull(message: "L'agence organisatrice est obligatoire.")]
     #[Groups(['trip:read', 'trip:write'])]
