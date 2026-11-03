@@ -30,28 +30,42 @@ security:
                 success_handler: lexik_jwt_authentication.handler.authentication_success
                 failure_handler: lexik_jwt_authentication.handler.authentication_failure
 
+        public_cities:
+            pattern: ^/api/public/cities$
+            stateless: true
+
+        public_city_images:
+            pattern: ^/api/public/cities/\d+/image$
+            stateless: true
+
         api:
             pattern: ^/api
             stateless: true
             jwt: ~
 
     access_control:
-        - { path: ^/api/login_check, roles: PUBLIC_ACCESS }
-        - { path: ^/api/auth/register, roles: PUBLIC_ACCESS }
-        - { path: ^/api/auth/login, roles: PUBLIC_ACCESS }
-        - { path: ^/api/auth/refresh, roles: PUBLIC_ACCESS }
-        - { path: ^/api/auth/request-otp, roles: PUBLIC_ACCESS }
-        - { path: ^/api/auth/verify-otp, roles: PUBLIC_ACCESS }
-        - { path: ^/api/auth/complete-profil, roles: PUBLIC_ACCESS }
-        - { path: ^/api$|^\/api\/docs, roles: PUBLIC_ACCESS }
-        - { path: ^/api/contexts, roles: PUBLIC_ACCESS }
-        - { path: ^/api/pusher/auth, roles: PUBLIC_ACCESS }
+        - { path: ^/api/login_check$, methods: [POST], roles: PUBLIC_ACCESS }
+        - { path: ^/api/auth/register$, methods: [POST], roles: PUBLIC_ACCESS }
+        - { path: ^/api/auth/login$, methods: [POST], roles: PUBLIC_ACCESS }
+        - { path: ^/api/auth/refresh$, methods: [POST], roles: PUBLIC_ACCESS }
+        - { path: ^/api/auth/request-otp$, methods: [POST], roles: PUBLIC_ACCESS }
+        - { path: ^/api/auth/verify-otp$, methods: [POST], roles: PUBLIC_ACCESS }
+        - { path: ^/api/auth/complete-profile$, methods: [POST], roles: PUBLIC_ACCESS }
+        - { path: ^/api(?:/docs(?:\.[^/]+)?)?$, methods: [GET, HEAD], roles: PUBLIC_ACCESS }
+        - { path: ^/api/contexts/[^/.]+(?:\.jsonld)?$, methods: [GET, HEAD], roles: PUBLIC_ACCESS }
         # Routes publiques pour le site vitrine et l'enrôlement partenaires
         - { path: ^/api/faqs$, methods: [GET], roles: PUBLIC_ACCESS }
-        - { path: ^/api/cities$, methods: [GET], roles: PUBLIC_ACCESS }
-        - { path: ^/api/public/enrollment, roles: PUBLIC_ACCESS }
-        - { path: ^/api/public/site-config$, methods: [GET], roles: PUBLIC_ACCESS }
+        - { path: ^/api/public/cities$, methods: [GET], roles: PUBLIC_ACCESS }
+        - { path: ^/api/public/cities/\d+/image$, methods: [GET], roles: PUBLIC_ACCESS }
+        - { path: ^/api/public/enrollment$, methods: [POST], roles: PUBLIC_ACCESS }
+        - { path: ^/api/public/enrollment/status/[^/]+$, methods: [GET], roles: PUBLIC_ACCESS }
+        - { path: ^/api/public/enrollment/\d+/documents$, methods: [POST], roles: PUBLIC_ACCESS }
+        - { path: ^/api/public/enrollment/document-types$, methods: [GET], roles: PUBLIC_ACCESS }
+        - { path: ^/api/public/enrollment/requirements$, methods: [GET], roles: PUBLIC_ACCESS }
         - { path: ^/api/public/contact$, methods: [POST], roles: PUBLIC_ACCESS }
+        - { path: ^/api/public/payment-config$, methods: [GET], roles: PUBLIC_ACCESS }
+        - { path: ^/api/public/site-config$, methods: [GET], roles: PUBLIC_ACCESS }
+        - { path: ^/api/public/pages/(?:home|agences|contact|confidentialite)$, methods: [GET], roles: PUBLIC_ACCESS }
         # NOUVEAU : toutes les routes admin exigent ROLE_ADMIN (ou un sous-rôle)
         - { path: ^/api/admin, roles: ROLE_ADMIN }
         - { path: ^/api, roles: IS_AUTHENTICATED_FULLY }

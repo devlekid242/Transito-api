@@ -12,13 +12,13 @@ use App\Repository\AgencyRepository;
 use App\Entity\AgencyDocument;
 use App\Entity\Trip;
 use App\Entity\Wallet;
+use App\Controller\AgencyController;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\Common\Collections\ArrayCollection;
 use Doctrine\Common\Collections\Collection;
 use Doctrine\ORM\Mapping as ORM;
 use Symfony\Component\Serializer\Attribute\Groups;
 use Symfony\Component\Validator\Constraints as Assert;
-use App\Controller\AgencyController;
 
 #[ORM\Entity(repositoryClass: AgencyRepository::class)]
 #[ORM\Table(name: '`agencies`')]
@@ -30,11 +30,6 @@ use App\Controller\AgencyController;
         new Get(),
         new Post(security: "is_granted('ROLE_ADMIN')"),          // Création interne agence
         new Delete(security: "is_granted('ROLE_ADMIN')"),
-        new GetCollection(
-            uriTemplate: '/agencies/active',
-            controller: AgencyController::class . '::getActiveAgencies',
-            name: 'api_agencies_active'
-        ),
         new Post(
             uriTemplate: '/agencies/register',
             controller: AgencyController::class . '::registerAgency',

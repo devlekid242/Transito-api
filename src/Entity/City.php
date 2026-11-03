@@ -15,8 +15,8 @@ use Symfony\Component\Validator\Constraints as Assert;
     normalizationContext: ['groups' => ['city:read']],
     denormalizationContext: ['groups' => ['city:write']],
     operations: [
-        new \ApiPlatform\Metadata\GetCollection(),
-        new \ApiPlatform\Metadata\Get(),
+        new \ApiPlatform\Metadata\GetCollection(security: "is_granted('IS_AUTHENTICATED_FULLY')"),
+        new \ApiPlatform\Metadata\Get(security: "is_granted('IS_AUTHENTICATED_FULLY')"),
         new \ApiPlatform\Metadata\Post(security: "is_granted('ROLE_ADMIN')"),
         new \ApiPlatform\Metadata\Put(security: "is_granted('ROLE_ADMIN')"),
         new \ApiPlatform\Metadata\Patch(security: "is_granted('ROLE_ADMIN')"),
@@ -47,6 +47,21 @@ class City
     #[ORM\Column(name: 'is_active', type: Types::SMALLINT, options: ['default' => 1])]
     #[Groups(['city:read', 'city:write'])]
     private int $isActive = 1;
+
+    #[ORM\Column(name: 'show_on_site', type: Types::BOOLEAN, options: ['default' => false])]
+    #[Groups(['city:read', 'city:write'])]
+    private bool $showOnSite = false;
+
+    #[ORM\Column(name: 'site_display_order', type: Types::INTEGER, nullable: true)]
+    #[Assert\PositiveOrZero]
+    #[Groups(['city:read', 'city:write'])]
+    private ?int $siteDisplayOrder = null;
+
+    #[ORM\Column(name: 'image_path', length: 255, nullable: true)]
+    private ?string $imagePath = null;
+
+    #[ORM\Column(name: 'image_updated_at', type: Types::DATETIME_IMMUTABLE, nullable: true, precision: 6)]
+    private ?\DateTimeImmutable $imageUpdatedAt = null;
 
     #[ORM\Column(name: 'created_at', type: Types::DATETIME_MUTABLE, options: ['default' => 'CURRENT_TIMESTAMP'])]
     #[Groups(['city:read'])]
@@ -103,6 +118,50 @@ class City
     public function setIsActive(int $isActive): static
     {
         $this->isActive = $isActive;
+        return $this;
+    }
+
+    public function isShowOnSite(): bool
+    {
+        return $this->showOnSite;
+    }
+
+    public function setShowOnSite(bool $showOnSite): static
+    {
+        $this->showOnSite = $showOnSite;
+        return $this;
+    }
+
+    public function getSiteDisplayOrder(): ?int
+    {
+        return $this->siteDisplayOrder;
+    }
+
+    public function setSiteDisplayOrder(?int $siteDisplayOrder): static
+    {
+        $this->siteDisplayOrder = $siteDisplayOrder;
+        return $this;
+    }
+
+    public function getImagePath(): ?string
+    {
+        return $this->imagePath;
+    }
+
+    public function setImagePath(?string $imagePath): static
+    {
+        $this->imagePath = $imagePath;
+        return $this;
+    }
+
+    public function getImageUpdatedAt(): ?\DateTimeImmutable
+    {
+        return $this->imageUpdatedAt;
+    }
+
+    public function setImageUpdatedAt(?\DateTimeImmutable $imageUpdatedAt): static
+    {
+        $this->imageUpdatedAt = $imageUpdatedAt;
         return $this;
     }
 

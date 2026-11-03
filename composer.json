@@ -6,6 +6,7 @@
     "require": {
         "php": ">=8.2",
         "ext-ctype": "*",
+        "ext-gd": "*",
         "ext-iconv": "*",
         "beberlei/doctrineextensions": "*",
         "doctrine/doctrine-migrations-bundle": "^3.7",

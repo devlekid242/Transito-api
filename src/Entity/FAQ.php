@@ -30,6 +30,9 @@ class FAQ
     #[Assert\Length(max: 100)]
     private string $category = 'general';
 
+    #[ORM\Column(type: 'string', length: 16, enumType: FAQAudience::class, options: ['default' => 'ALL'])]
+    private FAQAudience $audience = FAQAudience::ALL;
+
     #[ORM\Column(options: ['default' => 0])]
     private int $orderPriority = 0;
 
@@ -82,6 +85,17 @@ class FAQ
     public function setCategory(string $category): static
     {
         $this->category = $category;
+        return $this;
+    }
+
+    public function getAudience(): FAQAudience
+    {
+        return $this->audience;
+    }
+
+    public function setAudience(FAQAudience $audience): static
+    {
+        $this->audience = $audience;
         return $this;
     }
 

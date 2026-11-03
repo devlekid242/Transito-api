@@ -56,9 +56,14 @@ use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorageInt
 use Symfony\Component\Security\Core\Authentication\Token\UsernamePasswordToken;
 use Symfony\Component\Security\Core\Authorization\Voter\VoterInterface;
 use Symfony\Component\Security\Http\Attribute\IsGranted;
+use Symfony\Component\RateLimiter\RateLimiterFactoryInterface;
+use Symfony\Component\RateLimiter\LimiterInterface;
+use Symfony\Component\RateLimiter\RateLimit;
 
 final class PaymentSettlementServiceTest extends TestCase
 {
+    private ?string $lastProviderStatusReference = null;
+
     public function testAdminReservationUpdateRejectsPaidStatus(): void
     {
         foreach ([
@@ -485,6 +490,7 @@ final class PaymentSettlementServiceTest extends TestCase
         self::assertSame($harness['log'], $harness['refundRequests'][0]->getPaymentLog());
         self::assertSame('provider-ref', $harness['refundRequests'][0]->getProviderReference());
         self::assertSame('1250.00', $harness['refundRequests'][0]->getRequestedAmount());
+        self::assertSame(2, $harness['lockState']->paymentLogLocks);
     }
 
     public function testLateSuccessWebhookAcknowledgesOnlyAfterCreatingRefundRequest(): void
@@ -505,6 +511,9 @@ final class PaymentSettlementServiceTest extends TestCase
             new RescheduleService($harness['entityManager'], $harness['wallet'], $harness['auditLogger']),
             $this->createFactory($this->createGateway(new MobileMoneyStatus(MobileMoneyStatus::PENDING))),
             $harness['service'],
+            $this->createMock(RateLimiterFactoryInterface::class),
+            new NullLogger(),
+            4,
         );
 
         $secretName = 'TRANSITO_PAYMENT_WEBHOOK_SECRET';
@@ -670,6 +679,231 @@ final class PaymentSettlementServiceTest extends TestCase
         self::assertCount(1, $harness['refundRequests']);
     }
 
+    public function testConfirmConsultsTheStoredReferenceAndSettlesProviderStatuses(): void
+    {
+        foreach ([
+            [MobileMoneyStatus::SUCCESS, 'en_attente', 'confirmed'],
+            [MobileMoneyStatus::PENDING, 'en_attente', 'pending'],
+            [MobileMoneyStatus::FAILED, 'en_attente', 'failure'],
+            [MobileMoneyStatus::SUCCESS, 'echoue', 'refund_pending'],
+        ] as [$providerCode, $reservationStatus, $expectedStatus]) {
+            $harness = $this->createHarness($reservationStatus);
+            $owner = $harness['reservation']->getUser();
+            (new \ReflectionProperty(User::class, 'id'))->setValue($owner, 42);
+            $harness['reservation']->setPaymentExpiresAt(new \DateTime('+15 minutes'));
+            if ($reservationStatus === 'echoue') {
+                $harness['log']->setReservationExpiredAt(new \DateTime('-1 minute'));
+            }
+
+            $gateway = $this->createGateway(new MobileMoneyStatus(
+                $providerCode,
+                'provider-reference',
+                null,
+                '{"private":"provider response"}',
+            ));
+            $this->lastProviderStatusReference = null;
+            $controller = $this->createPaymentConfirmController($harness, $gateway);
+
+            $response = $controller->confirm(new Request(
+                content: '{"transaction_id":"internal-reference"}',
+            ));
+            $payload = json_decode((string) $response->getContent(), true, flags: JSON_THROW_ON_ERROR);
+
+            self::assertSame(200, $response->getStatusCode());
+            self::assertSame($expectedStatus, $payload['status']);
+            self::assertSame('internal-reference', $this->lastProviderStatusReference);
+            self::assertArrayNotHasKey('providerResponse', $payload);
+            self::assertGreaterThanOrEqual(899, $payload['secondsUntilExpiration']);
+            self::assertLessThanOrEqual(900, $payload['secondsUntilExpiration']);
+            if ($expectedStatus === 'refund_pending') {
+                self::assertSame('REFUND_PENDING', $harness['log']->getStatus());
+                self::assertCount(1, $harness['refundRequests']);
+            }
+        }
+    }
+
+    public function testConfirmHidesAnotherUsersPaymentBeforeCallingProvider(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        (new \ReflectionProperty(User::class, 'id'))->setValue($harness['reservation']->getUser(), 88);
+        $gateway = $this->createGateway(new MobileMoneyStatus(MobileMoneyStatus::PENDING));
+        $gateway->expects(self::never())->method('getCollectionStatus');
+        $controller = $this->createPaymentConfirmController($harness, $gateway, 42);
+
+        $response = $controller->confirm(new Request(
+            content: '{"transaction_id":"internal-reference"}',
+        ));
+
+        self::assertSame(404, $response->getStatusCode());
+        self::assertSame(
+            'Paiement introuvable.',
+            json_decode((string) $response->getContent(), true, flags: JSON_THROW_ON_ERROR)['error'],
+        );
+    }
+
+    public function testConfirmReturnsSameNotFoundResponseForUnknownReference(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        (new \ReflectionProperty(User::class, 'id'))->setValue($harness['reservation']->getUser(), 42);
+        $gateway = $this->createGateway(new MobileMoneyStatus(MobileMoneyStatus::PENDING));
+        $gateway->expects(self::never())->method('getCollectionStatus');
+        $controller = $this->createPaymentConfirmController($harness, $gateway);
+
+        $response = $controller->confirm(new Request(
+            content: '{"transaction_id":"unknown-reference"}',
+        ));
+
+        self::assertSame(404, $response->getStatusCode());
+        self::assertSame(
+            'Paiement introuvable.',
+            json_decode((string) $response->getContent(), true, flags: JSON_THROW_ON_ERROR)['error'],
+        );
+    }
+
+    public function testExpiredPendingProviderResultIsReportedExpiredAfterFinalCheck(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        (new \ReflectionProperty(User::class, 'id'))->setValue($harness['reservation']->getUser(), 42);
+        $harness['reservation']->setPaymentExpiresAt(new \DateTime('-1 second'));
+        $gateway = $this->createGateway(new MobileMoneyStatus(MobileMoneyStatus::PENDING));
+        $controller = $this->createPaymentConfirmController($harness, $gateway);
+
+        $payload = json_decode((string) $controller
+            ->confirm(new Request(content: '{"transaction_id":"internal-reference"}'))
+            ->getContent(), true, flags: JSON_THROW_ON_ERROR);
+
+        self::assertSame('expired', $payload['status']);
+        self::assertSame(0, $payload['secondsUntilExpiration']);
+        self::assertSame('PENDING', $harness['log']->getStatus());
+    }
+
+    public function testInitiateRetryAfterDefinitiveFailureCreatesOneNewAttempt(): void
+    {
+        $harness = $this->createHarness('echoue');
+        $owner = $harness['reservation']->getUser();
+        (new \ReflectionProperty(User::class, 'id'))->setValue($owner, 42);
+        $harness['reservation']
+            ->setPaymentPhone('+242060000001')
+            ->setPaymentExpiresAt(new \DateTime('+15 minutes'));
+        $harness['log']->setStatus('FAILED');
+        $gateway = $this->createGateway(new MobileMoneyStatus(MobileMoneyStatus::FAILED));
+        $gateway->expects(self::once())->method('requestToPay');
+        $controller = $this->createPaymentConfirmController($harness, $gateway);
+
+        $response = $controller->initiate(new Request(content: json_encode([
+            'reservationId' => 1,
+            'paymentMethod' => 'MTN_MOMO',
+        ], JSON_THROW_ON_ERROR)));
+
+        self::assertSame(201, $response->getStatusCode());
+        self::assertSame('en_attente', $harness['reservation']->getPaymentStatus());
+    }
+
+    public function testInitiateRetryReusesPendingAttemptWithoutSecondProviderCharge(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        (new \ReflectionProperty(User::class, 'id'))->setValue($harness['reservation']->getUser(), 42);
+        $harness['reservation']
+            ->setPaymentPhone('+242060000001')
+            ->setPaymentExpiresAt(new \DateTime('+15 minutes'));
+        $gateway = $this->createGateway(new MobileMoneyStatus(MobileMoneyStatus::PENDING));
+        $gateway->expects(self::never())->method('requestToPay');
+        $controller = $this->createPaymentConfirmController($harness, $gateway);
+
+        $response = $controller->initiate(new Request(content: json_encode([
+            'reservationId' => 1,
+            'paymentMethod' => 'MTN_MOMO',
+        ], JSON_THROW_ON_ERROR)));
+        $payload = json_decode((string) $response->getContent(), true, flags: JSON_THROW_ON_ERROR);
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame('internal-reference', $payload['transactionId']);
+        self::assertTrue($payload['idempotent']);
+    }
+
+    public function testUncertainInitiationIsReturnedAsPendingForConfirmation(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        (new \ReflectionProperty(User::class, 'id'))->setValue($harness['reservation']->getUser(), 42);
+        $harness['reservation']
+            ->setPaymentPhone('+242060000001')
+            ->setPaymentExpiresAt(new \DateTime('+15 minutes'));
+        $harness['log']->setStatus('FAILED');
+        $gateway = $this->createGateway(new MobileMoneyStatus(MobileMoneyStatus::PENDING));
+        $gateway->expects(self::once())
+            ->method('requestToPay')
+            ->willThrowException(new MobileMoneyException('temporary provider error'));
+        $controller = $this->createPaymentConfirmController($harness, $gateway);
+
+        $response = $controller->initiate(new Request(content: json_encode([
+            'reservationId' => 1,
+            'paymentMethod' => 'MTN_MOMO',
+        ], JSON_THROW_ON_ERROR)));
+        $payload = json_decode((string) $response->getContent(), true, flags: JSON_THROW_ON_ERROR);
+
+        self::assertSame(202, $response->getStatusCode());
+        self::assertSame('PENDING', $payload['status']);
+        self::assertNotEmpty($payload['transactionId']);
+    }
+
+    public function testConfirmCooldownDoesNotCallProviderAndReturnsCurrentPendingStatus(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        $owner = $harness['reservation']->getUser();
+        (new \ReflectionProperty(User::class, 'id'))->setValue($owner, 42);
+        $harness['log']->setProcessedAt(new \DateTime('-1 second'));
+        $gateway = $this->createGateway(new MobileMoneyStatus(MobileMoneyStatus::PENDING));
+        $gateway->expects(self::never())->method('getCollectionStatus');
+        $controller = $this->createPaymentConfirmController($harness, $gateway);
+
+        $payload = json_decode((string) $controller
+            ->confirm(new Request(content: '{"transaction_id":"internal-reference"}'))
+            ->getContent(), true, flags: JSON_THROW_ON_ERROR);
+
+        self::assertSame('pending', $payload['status']);
+        self::assertGreaterThan(0, $payload['nextCheckInSeconds']);
+    }
+
+    public function testConfirmPerUserLimitReturnsPendingWithoutCallingProvider(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        $owner = $harness['reservation']->getUser();
+        (new \ReflectionProperty(User::class, 'id'))->setValue($owner, 42);
+        $gateway = $this->createGateway(new MobileMoneyStatus(MobileMoneyStatus::PENDING));
+        $gateway->expects(self::never())->method('getCollectionStatus');
+        $controller = $this->createPaymentConfirmController($harness, $gateway, 42, false);
+
+        $payload = json_decode((string) $controller
+            ->confirm(new Request(content: '{"transaction_id":"internal-reference"}'))
+            ->getContent(), true, flags: JSON_THROW_ON_ERROR);
+
+        self::assertSame('pending', $payload['status']);
+        self::assertGreaterThan(0, $payload['nextCheckInSeconds']);
+    }
+
+    public function testConfirmProviderFailureRemainsPendingForTechnicalErrors(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        (new \ReflectionProperty(User::class, 'id'))->setValue($harness['reservation']->getUser(), 42);
+        $gateway = $this->createGateway(new MobileMoneyStatus(MobileMoneyStatus::PENDING));
+        $gateway->expects(self::once())
+            ->method('getCollectionStatus')
+            ->with('internal-reference')
+            ->willThrowException(new MobileMoneyException('temporary provider error'));
+        $controller = $this->createPaymentConfirmController($harness, $gateway);
+
+        $payload = json_decode((string) $controller
+            ->confirm(new Request(content: '{"transaction_id":"internal-reference"}'))
+            ->getContent(), true, flags: JSON_THROW_ON_ERROR);
+
+        self::assertSame('pending', $payload['status']);
+        self::assertSame(
+            'Vérification momentanément indisponible. Le paiement reste en attente.',
+            $payload['message'],
+        );
+        self::assertSame('PENDING', $harness['log']->getStatus());
+    }
+
     /**
      * @return array{
      *   service: PaymentSettlementService,
@@ -720,8 +954,15 @@ final class PaymentSettlementServiceTest extends TestCase
             }
         );
 
+        $lockState = (object) ['paymentLogLocks' => 0];
         $query = $this->createMock(Query::class);
-        $query->method('setLockMode')->willReturnSelf();
+        $query->expects(self::any())
+            ->method('setLockMode')
+            ->with(LockMode::PESSIMISTIC_WRITE)
+            ->willReturnCallback(static function () use ($query, $lockState): Query {
+                ++$lockState->paymentLogLocks;
+                return $query;
+            });
         $query->method('getSingleResult')->willReturn($log);
         $queryBuilder = $this->createMock(QueryBuilder::class);
         $queryBuilder->method('select')->willReturnSelf();
@@ -733,6 +974,9 @@ final class PaymentSettlementServiceTest extends TestCase
         $paymentLogRepository = $this->createMock(EntityRepository::class);
         $paymentLogRepository->method('findOneBy')->willReturnCallback(
             static function (array $criteria) use ($log, $reservation): ?PaymentLog {
+                if (isset($criteria['status']) && $criteria['status'] !== $log->getStatus()) {
+                    return null;
+                }
                 if (isset($criteria['providerReference']) && $criteria['providerReference'] === $log->getProviderReference()) {
                     return $log;
                 }
@@ -832,6 +1076,7 @@ final class PaymentSettlementServiceTest extends TestCase
             'auditLogger' => $auditLogger,
             'entityManager' => $entityManager,
             'commitState' => $commitState,
+            'lockState' => $lockState,
             'refundRequests' => &$refundRequests,
         ];
     }
@@ -846,6 +1091,47 @@ final class PaymentSettlementServiceTest extends TestCase
             'EUR',
             new NullLogger(),
         );
+    }
+
+    private function createPaymentConfirmController(
+        array $harness,
+        MobileMoneyGatewayInterface $gateway,
+        int $currentUserId = 42,
+        bool $userLimitAccepted = true,
+    ): PaymentController {
+        $limiter = $this->createMock(LimiterInterface::class);
+        $limiter->method('consume')->willReturn(new RateLimit(
+            $userLimitAccepted ? 19 : 0,
+            new \DateTimeImmutable('+20 seconds'),
+            $userLimitAccepted,
+            20,
+        ));
+        $limiterFactory = $this->createMock(RateLimiterFactoryInterface::class);
+        $limiterFactory->method('create')->with((string) $currentUserId)->willReturn($limiter);
+        $controller = new PaymentController(
+            $harness['entityManager'],
+            $this->createMock(NotificationBroadcastService::class),
+            $harness['wallet'],
+            new DomainStateTransitionService(),
+            $harness['auditLogger'],
+            new RescheduleService($harness['entityManager'], $harness['wallet'], $harness['auditLogger']),
+            $this->createFactory($gateway),
+            $harness['service'],
+            $limiterFactory,
+            new NullLogger(),
+            4,
+        );
+        $currentUser = new User();
+        (new \ReflectionProperty(User::class, 'id'))->setValue($currentUser, $currentUserId);
+        $container = new ContainerBuilder();
+        $tokenStorage = $this->createMock(TokenStorageInterface::class);
+        $tokenStorage->method('getToken')->willReturn(
+            new UsernamePasswordToken($currentUser, 'main', ['ROLE_USER']),
+        );
+        $container->set('security.token_storage', $tokenStorage);
+        $controller->setContainer($container);
+
+        return $controller;
     }
 
     /**
@@ -868,7 +1154,12 @@ final class PaymentSettlementServiceTest extends TestCase
     {
         $gateway = $this->createMock(MobileMoneyGatewayInterface::class);
         $gateway->method('getOperatorCode')->willReturn('MTN_MOMO');
-        $gateway->method('getCollectionStatus')->willReturn($status);
+        $gateway->method('getCollectionStatus')->willReturnCallback(
+            function (string $reference) use ($status): MobileMoneyStatus {
+                $this->lastProviderStatusReference = $reference;
+                return $status;
+            },
+        );
 
         return $gateway;
     }

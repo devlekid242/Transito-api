@@ -4,14 +4,18 @@ namespace App\Controller;
 
 use App\Entity\Application;
 use App\Entity\ApplicationDocument;
+use App\Dto\EnrollmentRequest;
 use App\Repository\ApplicationRepository;
+use App\Repository\CityRepository;
 use App\Service\FileUploadService;
 use Doctrine\ORM\EntityManagerInterface;
+use Psr\Log\LoggerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\RateLimiter\RateLimiterFactoryInterface;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Serializer\SerializerInterface;
 use Symfony\Component\Validator\Validator\ValidatorInterface;
@@ -30,6 +34,9 @@ class EnrollmentController extends AbstractController
         private FileUploadService $fileUploadService,
         private ValidatorInterface $validator,
         private string $publicDir,
+        private CityRepository $cityRepository,
+        private RateLimiterFactoryInterface $enrollmentIpLimiter,
+        private LoggerInterface $logger,
     ) {}
 
     /**
@@ -39,87 +46,144 @@ class EnrollmentController extends AbstractController
     #[Route('', name: 'api_public_enrollment_submit', methods: ['POST'])]
     public function submitApplication(Request $request): JsonResponse
     {
+        $content = $request->getContent();
+        if (strlen($content) > 16384) {
+            return $this->json([
+                'success' => false,
+                'errors' => ['payload' => ['La taille maximale de la requête est dépassée.']],
+            ], Response::HTTP_REQUEST_ENTITY_TOO_LARGE);
+        }
+
         try {
-            // Parse JSON data
-            $data = json_decode($request->getContent(), true);
-            
-            if (json_last_error() !== JSON_ERROR_NONE) {
+            $payload = json_decode($content, false, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return $this->json([
+                'success' => false,
+                'errors' => ['payload' => ['Le corps doit être un objet JSON valide.']],
+            ], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+
+        if (!$payload instanceof \stdClass) {
+            return $this->json([
+                'success' => false,
+                'errors' => ['payload' => ['Le corps doit être un objet JSON valide.']],
+            ], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+
+        $data = get_object_vars($payload);
+        if (isset($data['website']) && is_string($data['website']) && trim($data['website']) !== '') {
+            return $this->json(['success' => true], Response::HTTP_ACCEPTED);
+        }
+
+        $rateLimit = $this->enrollmentIpLimiter->create($request->getClientIp() ?? 'unknown')->consume();
+        if (!$rateLimit->isAccepted()) {
+            return $this->json(
+                ['success' => false, 'message' => 'Trop de demandes. Réessayez plus tard.'],
+                Response::HTTP_TOO_MANY_REQUESTS,
+                ['Retry-After' => (string) max(1, $rateLimit->getRetryAfter()->getTimestamp() - time())],
+            );
+        }
+
+        $typeErrors = [];
+        $stringFields = ['agencyName', 'legalRepresentative', 'email', 'phone', 'city', 'description'];
+        $values = [];
+        foreach ($stringFields as $field) {
+            $value = $data[$field] ?? '';
+            if (!is_string($value)) {
+                $typeErrors[$field][] = 'Ce champ doit être une chaîne de caractères.';
+                $values[$field] = '';
+                continue;
+            }
+            $values[$field] = trim($value);
+        }
+
+        $fleetSize = $data['fleetSize'] ?? null;
+        if (!is_int($fleetSize)) {
+            $typeErrors['fleetSize'][] = 'La taille de la flotte doit être un entier.';
+            $fleetSize = 0;
+        }
+
+        $routesPlanned = $data['routesPlanned'] ?? null;
+        if (!is_array($routesPlanned)) {
+            $typeErrors['routesPlanned'][] = 'Les lignes prévues doivent être un tableau de chaînes.';
+            $routesPlanned = [];
+        } else {
+            foreach ($routesPlanned as $index => $route) {
+                if (!is_string($route)) {
+                    $typeErrors['routesPlanned'][] = sprintf('La ligne à la position %d doit être une chaîne.', $index);
+                    unset($routesPlanned[$index]);
+                    continue;
+                }
+                $routesPlanned[$index] = trim($route);
+            }
+            $routesPlanned = array_values($routesPlanned);
+        }
+
+        $website = $data['website'] ?? '';
+        if (!is_string($website)) {
+            $typeErrors['website'][] = 'Le champ website doit être une chaîne de caractères.';
+            $website = '';
+        }
+
+        $dto = new EnrollmentRequest(
+            $values['agencyName'],
+            $values['legalRepresentative'],
+            $values['email'],
+            $values['phone'],
+            $values['city'],
+            $fleetSize,
+            $routesPlanned,
+            $values['description'],
+            $website,
+        );
+        $errors = $typeErrors;
+        foreach ($this->validator->validate($dto) as $violation) {
+            $field = explode('[', $violation->getPropertyPath(), 2)[0];
+            $errors[$field][] = $violation->getMessage();
+        }
+        if ($errors !== []) {
+            return $this->json(['success' => false, 'errors' => $errors], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+
+        try {
+            $city = $this->cityRepository->findActiveByName($dto->city);
+            if ($city === null) {
                 return $this->json([
                     'success' => false,
-                    'message' => 'Données JSON invalides',
-                ], Response::HTTP_BAD_REQUEST);
+                    'errors' => ['city' => ['Sélectionnez une ville active.']],
+                ], Response::HTTP_UNPROCESSABLE_ENTITY);
             }
 
-            // Generate unique reference
-            $reference = $this->applicationRepository->generateReference();
-
-            // Create new application
-            $application = new Application();
-            $application->setReference($reference);
-            $application->setAgencyName($data['agencyName'] ?? '');
-            $application->setLegalRepresentative($data['legalRepresentative'] ?? '');
-            $application->setEmail($data['email'] ?? '');
-            $application->setPhone($data['phone'] ?? '');
-            $application->setCity($data['city'] ?? '');
-            $application->setAddress($data['address'] ?? null);
-            $application->setFleetSize($data['fleetSize'] ?? 0);
-            $application->setRoutesPlanned($data['routesPlanned'] ?? []);
-            $application->setDescription($data['description'] ?? '');
-            $application->setStatus('PENDING');
-
-            // Validate the application entity
-            $errors = $this->validator->validate($application);
-            if (count($errors) > 0) {
-                $errorMessages = [];
-                foreach ($errors as $error) {
-                    $errorMessages[] = $error->getPropertyPath() . ': ' . $error->getMessage();
-                }
-                return $this->json([
-                    'success' => false,
-                    'message' => 'Données invalides',
-                    'errors' => $errorMessages,
-                ], Response::HTTP_BAD_REQUEST);
+            if ($this->applicationRepository->hasPendingByEmail($dto->email)) {
+                return $this->json(['success' => true], Response::HTTP_CREATED);
             }
 
-            // Handle document uploads if present
-            $documents = $data['documents'] ?? [];
-            foreach ($documents as $docData) {
-                if (isset($docData['file'])) {
-                    // In a real implementation, the file would be uploaded as multipart form data
-                    // For now, we'll handle base64 encoded files or assume the file is already uploaded
-                    $document = new ApplicationDocument();
-                    $document->setName($docData['name'] ?? 'Document');
-                    $document->setType($docData['type'] ?? 'AUTRE');
-                    $document->setSize($docData['size'] ?? '0');
-                    $document->setMimeType($docData['mimeType'] ?? null);
-                    $document->setOriginalFilename($docData['originalFilename'] ?? null);
-                    $document->setUrl($docData['url'] ?? '');
-                    $document->setFilePath($docData['filePath'] ?? null);
-                    
-                    $application->addDocument($document);
-                }
-            }
+            $application = (new Application())
+                ->setReference($this->applicationRepository->generateReference())
+                ->setAgencyName($dto->agencyName)
+                ->setLegalRepresentative($dto->legalRepresentative)
+                ->setEmail($dto->email)
+                ->setPhone($dto->phone)
+                ->setCity((string) $city->getName())
+                ->setFleetSize($dto->fleetSize)
+                ->setRoutesPlanned($dto->routesPlanned)
+                ->setDescription($dto->description)
+                ->setStatus('PENDING');
 
-            // Save the application
             $this->em->persist($application);
             $this->em->flush();
 
             return $this->json([
                 'success' => true,
-                'message' => 'Candidature soumise avec succès',
-                'data' => [
-                    'applicationId' => $application->getId(),
-                    'reference' => $application->getReference(),
-                    'status' => $application->getStatus(),
-                    'submittedAt' => $application->getSubmittedAt()?->format(\DateTimeInterface::ATOM),
-                ],
-                'timestamp' => (new \DateTime())->format(\DateTimeInterface::ATOM),
             ], Response::HTTP_CREATED);
+        } catch (\Throwable $exception) {
+            $this->logger->error('Échec de la soumission publique d’une candidature partenaire.', [
+                'exceptionClass' => $exception::class,
+            ]);
 
-        } catch (\Exception $e) {
             return $this->json([
                 'success' => false,
-                'message' => 'Erreur lors de la soumission: ' . $e->getMessage(),
+                'message' => 'Une erreur est survenue. Réessayez plus tard.',
             ], Response::HTTP_INTERNAL_SERVER_ERROR);
         }
     }
@@ -135,64 +199,20 @@ class EnrollmentController extends AbstractController
             $application = $this->applicationRepository->findByReference($reference);
 
             if (!$application) {
-                return $this->json([
-                    'success' => false,
-                    'message' => 'Candidature introuvable',
-                ], Response::HTTP_NOT_FOUND);
-            }
-
-            $statusMap = [
-                'PENDING' => 'En attente',
-                'UNDER_REVIEW' => 'En revue',
-                'APPROVED' => 'Approuvée',
-                'REJECTED' => 'Rejetée',
-            ];
-
-            $statusLabel = $statusMap[$application->getStatus()] ?? $application->getStatus();
-
-            // For approved applications, include additional info
-            $responseData = [
-                'reference' => $application->getReference(),
-                'status' => $application->getStatus(),
-                'statusLabel' => $statusLabel,
-                'agencyName' => $application->getAgencyName(),
-                'submittedAt' => $application->getSubmittedAt()?->format(\DateTimeInterface::ATOM),
-            ];
-
-            // If approved, include agency and admin user info
-            if ($application->getStatus() === 'APPROVED') {
-                $agency = $application->getAgency();
-                if ($agency) {
-                    $responseData['agency'] = [
-                        'id' => $agency->getId(),
-                        'name' => $agency->getName(),
-                    ];
-                }
-
-                $adminUser = $application->getAdminUser();
-                if ($adminUser) {
-                    $responseData['adminCredentials'] = [
-                        'email' => $adminUser->getEmail(),
-                        'fullName' => $adminUser->getFullName(),
-                    ];
-                }
-
-                // Include rejection reason if rejected
-                if ($application->getRejectionReason()) {
-                    $responseData['rejectionReason'] = $application->getRejectionReason();
-                }
+                return $this->json(['message' => 'Candidature introuvable.'], Response::HTTP_NOT_FOUND);
             }
 
             return $this->json([
-                'success' => true,
-                'data' => $responseData,
-                'timestamp' => (new \DateTime())->format(\DateTimeInterface::ATOM),
+                'status' => $application->getStatus(),
+                'updatedAt' => $application->getUpdatedAt()?->format(\DateTimeInterface::ATOM),
             ]);
-
-        } catch (\Exception $e) {
+        } catch (\Throwable $exception) {
+            $this->logger->error('Échec de la lecture du statut d’une candidature partenaire.', [
+                'exceptionClass' => $exception::class,
+            ]);
             return $this->json([
                 'success' => false,
-                'message' => 'Erreur lors de la vérification du statut: ' . $e->getMessage(),
+                'message' => 'Une erreur est survenue. Réessayez plus tard.',
             ], Response::HTTP_INTERNAL_SERVER_ERROR);
         }
     }
@@ -271,10 +291,13 @@ class EnrollmentController extends AbstractController
                 'timestamp' => (new \DateTime())->format(\DateTimeInterface::ATOM),
             ]);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $exception) {
+            $this->logger->error('Échec du traitement des documents de candidature.', [
+                'exceptionClass' => $exception::class,
+            ]);
             return $this->json([
                 'success' => false,
-                'message' => 'Erreur lors du téléchargement: ' . $e->getMessage(),
+                'message' => 'Une erreur est survenue. Réessayez plus tard.',
             ], Response::HTTP_INTERNAL_SERVER_ERROR);
         }
     }

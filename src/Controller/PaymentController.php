@@ -25,6 +25,9 @@ use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Security\Http\Attribute\IsGranted;
 use App\Service\MobileMoney\Uuid4Generator;
 use App\Service\MobileMoney\MobileMoneyTextSanitizer;
+use Doctrine\DBAL\LockMode;
+use Psr\Log\LoggerInterface;
+use Symfony\Component\RateLimiter\RateLimiterFactoryInterface;
 
 class PaymentController extends AbstractController
 {
@@ -38,6 +41,9 @@ class PaymentController extends AbstractController
         private RescheduleService $rescheduleService,
         private MobileMoneyGatewayFactory $mobileMoneyGatewayFactory,
         private PaymentSettlementService $paymentSettlementService,
+        private RateLimiterFactoryInterface $paymentConfirmUserLimiter,
+        private LoggerInterface $logger,
+        private int $confirmCooldownSeconds = 4,
     ) {}
 
 
@@ -99,11 +105,8 @@ class PaymentController extends AbstractController
                 $connection->rollBack();
                 return new JsonResponse(['error' => 'Vous n’êtes pas autorisé à initier le paiement de cette réservation.'], 403);
             }
-            if ($reservation->getPaymentStatus() !== 'en_attente') {
-                $connection->rollBack();
-                return new JsonResponse(['error' => 'Cette réservation n’est plus payable.'], 409);
-            }
-            if ($reservation->isPaymentExpired()) {
+            $paymentExpiresAt = $reservation->getPaymentExpiresAt();
+            if ($paymentExpiresAt !== null && $paymentExpiresAt <= new \DateTime()) {
                 $connection->rollBack();
                 return new JsonResponse(['error' => 'Le délai de paiement de cette réservation est expiré.'], 409);
             }
@@ -142,6 +145,21 @@ class PaymentController extends AbstractController
                     'paymentLogId' => $existing->getId(),
                     'idempotent' => true,
                 ], 200);
+            }
+
+            if ($reservation->getPaymentStatus() === 'echoue') {
+                $lastAttempt = $this->em->getRepository(PaymentLog::class)->findOneBy(
+                    ['reservation' => $reservation],
+                    ['createdAt' => 'DESC', 'id' => 'DESC'],
+                );
+                if ($lastAttempt?->getStatus() !== 'FAILED') {
+                    $connection->rollBack();
+                    return new JsonResponse(['error' => 'Cette réservation ne peut pas être relancée.'], 409);
+                }
+                $this->stateTransitions->transitionReservationPayment($reservation, 'en_attente');
+            } elseif ($reservation->getPaymentStatus() !== 'en_attente') {
+                $connection->rollBack();
+                return new JsonResponse(['error' => 'Cette réservation n’est plus payable.'], 409);
             }
 
             // 👈 CORRIGÉ (audit intégrité) : le montant du PaymentLog était
@@ -186,14 +204,18 @@ class PaymentController extends AbstractController
                     payeeNote: 'Transito',
                 );
             } catch (\App\Service\MobileMoney\MobileMoneyException $e) {
-                // On ne fait PAS échouer la création du PaymentLog pour un souci
-                // réseau ponctuel : il reste PENDING et sera repris par le polling.
-                // On journalise pour investigation si ça persiste.
-                // $this->logger->error('MoMo requestToPay a échoué pour ' . $reference . ': ' . $e->getMessage(), [
-                //     'exception' => $e,
-                // ]);
-                error_log('MoMo requestToPay a échoué pour ' . $reference . ': ' . $e->getMessage());
-                return new JsonResponse(['success' => false,'message' => "un probleme un survenue lors de la creation de requestTopaie ,". $reference . ': ' . $e->getMessage()],400);
+                $this->logger->warning('Initiation Mobile Money incertaine; le paiement reste à réconcilier.', [
+                    'paymentLogId' => $log->getId(),
+                    'exceptionClass' => $e::class,
+                    'providerHttpStatus' => $e->getHttpStatusCode(),
+                ]);
+                return new JsonResponse([
+                    'success' => true,
+                    'transactionId' => $reference,
+                    'status' => 'PENDING',
+                    'paymentLogId' => $log->getId(),
+                    'message' => 'La demande a été enregistrée. Le statut sera vérifié auprès du fournisseur.',
+                ], 202);
             }
 
             // NB : à ce stade, la réservation est en attente de paiement (payment_status = 'en_attente').
@@ -215,39 +237,150 @@ class PaymentController extends AbstractController
         }
     }
 
-    /**
-     * Retourne uniquement l'état serveur du paiement. Le client ne peut jamais
-     * transformer PENDING en SUCCESS : cette transition appartient exclusivement
-     * au webhook signé / au futur adaptateur serveur MTN-Airtel.
-     */
+    /** Consulte le fournisseur avec la référence conservée dans le journal puis règle le paiement. */
     public function confirm(Request $request): JsonResponse
     {
         $data = json_decode($request->getContent(), true) ?? [];
         $tx = $data['transaction_id'] ?? $data['transactionId'] ?? null;
-        if (!$tx) {
+        if (!is_string($tx) || trim($tx) === '') {
             return new JsonResponse(['error' => 'transaction_id is required'], 400);
         }
 
         $log = $this->em->getRepository(PaymentLog::class)->findOneBy(['reference' => $tx]);
-        if (!$log) {
-            return new JsonResponse(['error' => 'Transaction not found'], 404);
-        }
-
         $currentUser = $this->getUser();
-        $reservation = $log->getReservation();
-        if (!$currentUser instanceof User || !$reservation || $reservation->getUser()?->getId() !== $currentUser->getId()) {
-            return new JsonResponse(['error' => 'Vous n’êtes pas autorisé à consulter ce paiement.'], 403);
+        $reservation = $log?->getReservation();
+        if (!$log || !$currentUser instanceof User || !$reservation
+            || $reservation->getUser()?->getId() !== $currentUser->getId()) {
+            return new JsonResponse(['error' => 'Paiement introuvable.'], 404);
         }
 
-        // IMPORTANT : le client ne peut jamais transformer lui-même PENDING en SUCCESS.
-        // Le statut SUCCESS est réservé au webhook signé / traitement serveur du prestataire.
+        $connection = $this->em->getConnection();
+        $connection->beginTransaction();
+        try {
+            $log = $this->em->getRepository(PaymentLog::class)->find(
+                $log->getId(),
+                LockMode::PESSIMISTIC_WRITE,
+            );
+            if (!$log || $log->getReservation()?->getUser()?->getId() !== $currentUser->getId()) {
+                $connection->rollBack();
+                return new JsonResponse(['error' => 'Paiement introuvable.'], 404);
+            }
+
+            $now = new \DateTimeImmutable();
+            $cooldownSeconds = max(1, $this->confirmCooldownSeconds);
+            $nextCheckIn = $cooldownSeconds;
+            $lastCheck = $log->getProcessedAt();
+            if ($this->isFinalPaymentStatus($log->getStatus())) {
+                $connection->commit();
+                return $this->paymentStatusResponse($log, 0);
+            }
+            if ($lastCheck !== null) {
+                $elapsed = $now->getTimestamp() - $lastCheck->getTimestamp();
+                if ($elapsed < $cooldownSeconds) {
+                    $nextCheckIn = max(1, $cooldownSeconds - $elapsed);
+                    $connection->commit();
+                    return $this->paymentStatusResponse($log, $nextCheckIn, null, null, 'pending');
+                }
+            }
+
+            $rateLimit = $this->paymentConfirmUserLimiter
+                ->create((string) $currentUser->getId())
+                ->consume(1);
+            if (!$rateLimit->isAccepted()) {
+                $retryAt = $rateLimit->getRetryAfter();
+                $nextCheckIn = max(1, $retryAt->getTimestamp() - $now->getTimestamp());
+                $connection->commit();
+                return $this->paymentStatusResponse($log, $nextCheckIn, null, null, 'pending');
+            }
+
+            $log->setProcessedAt(new \DateTime());
+            $this->em->flush();
+            $connection->commit();
+        } catch (\Throwable $exception) {
+            if ($connection->isTransactionActive()) {
+                $connection->rollBack();
+            }
+            throw $exception;
+        }
+
+        try {
+            $providerStatus = $this->mobileMoneyGatewayFactory
+                ->get((string) $log->getOperator())
+                ->getCollectionStatus((string) $log->getReference());
+        } catch (\Throwable $exception) {
+            $this->logger->warning('Consultation du statut Mobile Money momentanément indisponible.', [
+                'paymentLogId' => $log->getId(),
+                'exception' => $exception,
+            ]);
+            return $this->paymentStatusResponse(
+                $log,
+                max(1, $this->confirmCooldownSeconds),
+                'Vérification momentanément indisponible. Le paiement reste en attente.',
+                null,
+                'pending',
+            );
+        }
+
+        $observedAt = new \DateTimeImmutable();
+        $rawResponse = json_encode([
+            'source' => 'payment_confirm',
+            'observedAt' => $observedAt->format(\DateTimeInterface::ATOM),
+            'providerResponse' => $providerStatus->rawResponse,
+        ], JSON_THROW_ON_ERROR);
+        $settlement = $this->paymentSettlementService->process(
+            $log,
+            $providerStatus->status,
+            $providerStatus->providerReference,
+            (string) $log->getAmount(),
+            $observedAt,
+            $rawResponse,
+        );
+
+        return $this->paymentStatusResponse(
+            $log,
+            max(1, $this->confirmCooldownSeconds),
+            null,
+            $settlement['status'],
+        );
+    }
+
+    private function isFinalPaymentStatus(?string $status): bool
+    {
+        return in_array($status, ['SUCCESS', 'FAILED', 'DUPLICATE', 'REFUND_PENDING', 'REFUNDED', 'REFUNDED_COMPLETED'], true);
+    }
+
+    private function paymentStatusResponse(
+        PaymentLog $log,
+        int $nextCheckInSeconds,
+        ?string $message = null,
+        ?string $settlementStatus = null,
+        ?string $statusOverride = null,
+    ): JsonResponse {
+        $reservation = $log->getReservation();
+        $expiresAt = $reservation?->getPaymentExpiresAt();
+        $now = new \DateTimeImmutable();
+        $secondsUntilExpiration = $expiresAt
+            ? max(0, \DateTimeImmutable::createFromInterface($expiresAt)->getTimestamp() - $now->getTimestamp())
+            : 0;
+        $expired = $expiresAt !== null && $secondsUntilExpiration === 0;
+        $providerStatus = $settlementStatus ?? $log->getStatus();
+
+        $status = $statusOverride ?? match ($providerStatus) {
+            'SUCCESS' => 'confirmed',
+            'FAILED', 'DUPLICATE' => 'failure',
+            'REFUND_PENDING', 'REFUNDED', 'REFUNDED_COMPLETED' => 'refund_pending',
+            default => $expired ? 'expired' : 'pending',
+        };
+
         return new JsonResponse([
             'success' => true,
-            'transactionId' => $tx,
-            'status' => $log->getStatus(),
-            'message' => $log->getStatus() === 'SUCCESS'
-                ? 'Payment confirmed by provider.'
-                : 'Payment is still awaiting provider confirmation.'
+            'transactionId' => $log->getReference(),
+            'status' => $status,
+            'secondsUntilExpiration' => $secondsUntilExpiration,
+            'nextCheckInSeconds' => in_array($status, ['confirmed', 'failure', 'refund_pending'], true)
+                ? 0
+                : max(0, $nextCheckInSeconds),
+            'message' => $message,
         ], 200);
     }
 

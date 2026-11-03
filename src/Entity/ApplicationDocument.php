@@ -67,7 +67,7 @@ class ApplicationDocument
 
     #[ORM\Column(length: 500)]
     #[Assert\NotBlank(message: "L'URL du document est obligatoire.")]
-    #[Assert\Url(message: "L'URL doit être valide.")]
+    #[Assert\Url(message: "L'URL doit être valide.", requireTld: false)]
     #[Groups(['application_document:read'])]
     private string $url;
 

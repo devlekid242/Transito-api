@@ -193,6 +193,18 @@ class ApplicationRepository extends ServiceEntityRepository
         return $this->findOneBy(['email' => $email]);
     }
 
+    public function hasPendingByEmail(string $email): bool
+    {
+        return (int) $this->createQueryBuilder('a')
+            ->select('COUNT(a.id)')
+            ->where('LOWER(a.email) = :email')
+            ->andWhere('a.status = :status')
+            ->setParameter('email', strtolower(trim($email)))
+            ->setParameter('status', 'PENDING')
+            ->getQuery()
+            ->getSingleScalarResult() > 0;
+    }
+
     /**
      * Find applications by phone.
      */

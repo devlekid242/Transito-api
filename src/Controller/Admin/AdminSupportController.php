@@ -5,6 +5,7 @@ namespace App\Controller\Admin;
 use App\Security\AdminRoleVoter;
 
 use App\Entity\FAQ;
+use App\Entity\FAQAudience;
 use App\Entity\SupportResponse;
 use App\Entity\SupportTicket;
 use App\Repository\FAQRepository;
@@ -169,20 +170,14 @@ class AdminSupportController extends AbstractController
 
     private function faqToArray(FAQ $f): array
     {
-        // NOTE : FAQ.php ne m'a pas été fourni. Le nom exact du getter pour
-        // le booléen actif/inactif peut être isActive() ou getIsActive() —
-        // les deux sont testés pour éviter une erreur fatale à l'exécution.
-        $isActive = method_exists($f, 'isActive')
-            ? $f->isActive()
-            : (method_exists($f, 'getIsActive') ? $f->getIsActive() : null);
-
         return [
             'id' => $f->getId(),
             'question' => $f->getQuestion(),
             'answer' => $f->getAnswer(),
             'category' => $f->getCategory(),
+            'audience' => $f->getAudience()->value,
             'orderPriority' => $f->getOrderPriority(),
-            'isActive' => $isActive,
+            'isActive' => $f->isActive(),
         ];
     }
 
@@ -530,12 +525,26 @@ class AdminSupportController extends AbstractController
         $category = $request->query->get('category');
         $activeOnly = $request->query->getBoolean('active_only', true);
         $search = $request->query->get('search');
+        $audienceInput = $request->query->get('audience');
         $limit = min($request->query->getInt('limit', 100), 500);
         $offset = $request->query->getInt('offset', 0);
 
+        $audience = null;
+        if ($audienceInput !== null) {
+            $audience = is_string($audienceInput) ? FAQAudience::tryFrom($audienceInput) : null;
+            if ($audience === null) {
+                return new JsonResponse([
+                    'success' => false,
+                    'errors' => ['audience' => ['Le public demandé est invalide.']],
+                ], 422);
+            }
+        }
+
         $queryBuilder = $this->faqRepository->createQueryBuilder('f')
-            ->orderBy('f.category', 'ASC')
-            ->addOrderBy('f.orderPriority', 'ASC');
+            ->orderBy('f.audience', 'ASC')
+            ->addOrderBy('f.category', 'ASC')
+            ->addOrderBy('f.orderPriority', 'ASC')
+            ->addOrderBy('f.id', 'ASC');
 
         if ($activeOnly) {
             $queryBuilder->andWhere('f.isActive = :active')->setParameter('active', true);
@@ -543,6 +552,11 @@ class AdminSupportController extends AbstractController
 
         if ($category) {
             $queryBuilder->andWhere('f.category = :category')->setParameter('category', $category);
+        }
+
+        if ($audience !== null) {
+            $queryBuilder->andWhere('f.audience = :audience')
+                ->setParameter('audience', $audience->value);
         }
 
         if ($search) {
@@ -573,14 +587,25 @@ class AdminSupportController extends AbstractController
     {
         $data = json_decode($request->getContent(), true);
 
-        if (empty($data['question']) || empty($data['answer'])) {
+        if (!is_array($data) || empty($data['question']) || empty($data['answer'])) {
             return new JsonResponse(['error' => 'Question and answer are required'], 400);
+        }
+
+        $audience = is_string($data['audience'] ?? FAQAudience::ALL->value)
+            ? FAQAudience::tryFrom($data['audience'] ?? FAQAudience::ALL->value)
+            : null;
+        if ($audience === null) {
+            return new JsonResponse([
+                'success' => false,
+                'errors' => ['audience' => ['Le public doit être TRAVELER, AGENCY ou ALL.']],
+            ], 422);
         }
 
         $faq = new FAQ();
         $faq->setQuestion($data['question']);
         $faq->setAnswer($data['answer']);
         $faq->setCategory($data['category'] ?? 'general');
+        $faq->setAudience($audience);
         $faq->setOrderPriority($data['orderPriority'] ?? 0);
         $faq->setIsActive($data['isActive'] ?? true);
 
@@ -600,6 +625,9 @@ class AdminSupportController extends AbstractController
         }
 
         $data = json_decode($request->getContent(), true);
+        if (!is_array($data)) {
+            return new JsonResponse(['error' => 'Invalid request body'], 400);
+        }
 
         if (isset($data['question'])) {
             $faq->setQuestion($data['question']);
@@ -609,6 +637,16 @@ class AdminSupportController extends AbstractController
         }
         if (isset($data['category'])) {
             $faq->setCategory($data['category']);
+        }
+        if (array_key_exists('audience', $data)) {
+            $audience = is_string($data['audience']) ? FAQAudience::tryFrom($data['audience']) : null;
+            if ($audience === null) {
+                return new JsonResponse([
+                    'success' => false,
+                    'errors' => ['audience' => ['Le public doit être TRAVELER, AGENCY ou ALL.']],
+                ], 422);
+            }
+            $faq->setAudience($audience);
         }
         if (isset($data['orderPriority'])) {
             $faq->setOrderPriority($data['orderPriority']);

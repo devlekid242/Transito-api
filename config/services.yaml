@@ -11,6 +11,8 @@ parameters:
     default_name: 'Tansico Partenariats'
     transito.payment_expiration.max_checks: 3
     transito.payment_poll.expired_window_minutes: 1440
+    transito.payment_confirm.cooldown_seconds: 4
+    transito.payment_confirm.user_limit: 20
     transito.payout.stale_pending_minutes: 30
     transito.otp.delivery_mode: 'development_log'
     transito.otp.test_redirect_phone: ''
@@ -18,6 +20,10 @@ parameters:
     transito.otp.ip_hourly_limit: 20
     transito.otp.phone_daily_limit: 10
     transito.otp.authentication_template_sid: ''
+    transito.contact_message.ip_limit: 5
+    transito.contact_notification_email: ''
+    transito.enrollment.ip_limit: 3
+    transito.city_image_storage_dir: '%kernel.project_dir%/var/uploads/cities'
 
 services:
     # default configuration for services in *this* file
@@ -41,6 +47,17 @@ services:
         exclude:
             - "../src/Service/MobileMoney/"
             - "../src/Command/PollMobileMoneyPaymentsCommand.php"
+            - "../src/Service/FinancialSettingsService.php"
+    App\Service\SiteContentCache:
+        arguments:
+            $cache: '@cache.app'
+    App\Service\LocalCityImageStorage:
+        arguments:
+            $directory: '%env(default:transito.city_image_storage_dir:CITY_IMAGE_STORAGE_DIR)%'
+    App\Service\CityImageStorageInterface: '@App\Service\LocalCityImageStorage'
+    App\Controller\PublicSiteContentController:
+        arguments:
+            $cache: '@cache.app'
     Pusher\Pusher:
         arguments:
             - "%env(PUSHER_APP_KEY)%"
@@ -75,6 +92,20 @@ services:
         arguments:
             $deliveryMode: '%env(default:transito.otp.delivery_mode:OTP_DELIVERY_MODE)%'
             $testRedirectPhone: '%env(default:transito.otp.test_redirect_phone:OTP_TEST_REDIRECT_PHONE)%'
+
+    App\Controller\PaymentController:
+        arguments:
+            $paymentConfirmUserLimiter: '@limiter.payment_confirm_user'
+            $confirmCooldownSeconds: '%env(int:default:transito.payment_confirm.cooldown_seconds:PAYMENT_CONFIRM_COOLDOWN_SECONDS)%'
+
+    App\Controller\PublicContactMessageController:
+        arguments:
+            $ipLimiter: '@limiter.contact_message_ip'
+            $notificationEmail: '%env(default:transito.contact_notification_email:CONTACT_NOTIFICATION_EMAIL)%'
+
+    App\Controller\EnrollmentController:
+        arguments:
+            $enrollmentIpLimiter: '@limiter.enrollment_ip'
 
     App\Service\Otp\TwilioWhatsAppOtpSender:
         arguments:

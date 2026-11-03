@@ -40,15 +40,17 @@ class FAQRepository extends ServiceEntityRepository
     }
 
     /**
-     * Find active FAQs ordered by category and priority
+     * Find active FAQs ordered by audience, category and priority.
      */
     public function findActiveOrderedByCategory(): array
     {
         return $this->createQueryBuilder('f')
             ->andWhere('f.isActive = :active')
             ->setParameter('active', true)
-            ->orderBy('f.category', 'ASC')
+            ->orderBy('f.audience', 'ASC')
+            ->addOrderBy('f.category', 'ASC')
             ->addOrderBy('f.orderPriority', 'ASC')
+            ->addOrderBy('f.id', 'ASC')
             ->getQuery()
             ->getResult();
     }
@@ -63,7 +65,9 @@ class FAQRepository extends ServiceEntityRepository
             ->andWhere('f.isActive = :active')
             ->setParameter('category', $category)
             ->setParameter('active', true)
-            ->orderBy('f.orderPriority', 'ASC')
+            ->orderBy('f.audience', 'ASC')
+            ->addOrderBy('f.orderPriority', 'ASC')
+            ->addOrderBy('f.id', 'ASC')
             ->getQuery()
             ->getResult();
     }
@@ -87,8 +91,10 @@ class FAQRepository extends ServiceEntityRepository
             ->andWhere('(f.question LIKE :query OR f.answer LIKE :query)')
             ->setParameter('active', true)
             ->setParameter('query', '%' . $query . '%')
-            ->orderBy('f.category', 'ASC')
+            ->orderBy('f.audience', 'ASC')
+            ->addOrderBy('f.category', 'ASC')
             ->addOrderBy('f.orderPriority', 'ASC')
+            ->addOrderBy('f.id', 'ASC')
             ->getQuery()
             ->getResult();
     }

@@ -16,6 +16,44 @@ class CityRepository extends ServiceEntityRepository
         parent::__construct($registry, City::class);
     }
 
+    public function findActiveByName(string $name): ?City
+    {
+        return $this->createQueryBuilder('city')
+            ->andWhere('LOWER(city.name) = :name')
+            ->andWhere('city.isActive = 1')
+            ->setParameter('name', strtolower(trim($name)))
+            ->getQuery()
+            ->getOneOrNullResult();
+    }
+
+    /**
+     * @return list<City>
+     */
+    public function findActivePublicPage(int $limit, int $offset): array
+    {
+        return $this->createQueryBuilder('city')
+            ->andWhere('city.isActive = 1')
+            ->andWhere('city.showOnSite = 1')
+            ->addSelect('CASE WHEN city.siteDisplayOrder IS NULL THEN 1 ELSE 0 END AS HIDDEN orderIsNull')
+            ->orderBy('orderIsNull', 'ASC')
+            ->addOrderBy('city.siteDisplayOrder', 'ASC')
+            ->addOrderBy('city.id', 'ASC')
+            ->setMaxResults($limit)
+            ->setFirstResult($offset)
+            ->getQuery()
+            ->getResult();
+    }
+
+    public function countActiveForSite(): int
+    {
+        return (int) $this->createQueryBuilder('city')
+            ->select('COUNT(city.id)')
+            ->andWhere('city.isActive = 1')
+            ->andWhere('city.showOnSite = 1')
+            ->getQuery()
+            ->getSingleScalarResult();
+    }
+
 //    /**
 //     * @return City[] Returns an array of City objects
 //     */

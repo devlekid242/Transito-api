@@ -43,6 +43,7 @@ final class MtnMomoGateway implements MobileMoneyGatewayInterface
         private readonly string $disbursementApiKey,
         private readonly string $currency = 'XAF',
         private readonly ?string $callbackHost = null,
+        private readonly float $requestTimeoutSeconds = 5.0,
     ) {}
 
     public function getOperatorCode(): string
@@ -163,6 +164,8 @@ final class MtnMomoGateway implements MobileMoneyGatewayInterface
             $response = $this->httpClient->request('POST', $this->baseUrl . '/' . $product . '/token/', [
                 'auth_basic' => [$apiUser, $apiKey],
                 'headers' => ['Ocp-Apim-Subscription-Key' => $subscriptionKey],
+                'timeout' => $this->requestTimeoutSeconds,
+                'max_duration' => $this->requestTimeoutSeconds,
             ]);
             $data = $response->toArray();
         } catch (HttpClientExceptionInterface $e) {
@@ -202,6 +205,8 @@ final class MtnMomoGateway implements MobileMoneyGatewayInterface
     {
         $expectedStatus = $options['expectedStatus'] ?? [200];
         unset($options['expectedStatus']);
+        $options['timeout'] ??= $this->requestTimeoutSeconds;
+        $options['max_duration'] ??= $this->requestTimeoutSeconds;
 
         try {
             $response = $this->httpClient->request($method, $this->baseUrl . $path, $options);

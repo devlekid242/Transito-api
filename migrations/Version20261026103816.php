@@ -10,7 +10,7 @@ use Doctrine\Migrations\AbstractMigration;
 /**
  * Auto-generated Migration: Please modify to your needs!
  */
-final class Version20261022094426 extends AbstractMigration
+final class Version20261026103816 extends AbstractMigration
 {
     public function getDescription(): string
     {
@@ -31,8 +31,9 @@ final class Version20261022094426 extends AbstractMigration
         $this->addSql('CREATE TABLE `baggages` (id INT AUTO_INCREMENT NOT NULL, weight DOUBLE PRECISION NOT NULL, description VARCHAR(255) NOT NULL, baggage_type VARCHAR(50) NOT NULL, reservation_id INT NOT NULL, INDEX IDX_FB4A59E6B83297E7 (reservation_id), PRIMARY KEY (id)) DEFAULT CHARACTER SET utf8mb4');
         $this->addSql('CREATE TABLE `buses` (id INT AUTO_INCREMENT NOT NULL, registration_number VARCHAR(30) NOT NULL, capacity INT NOT NULL, category VARCHAR(30) DEFAULT \'Classique\' NOT NULL, status VARCHAR(30) DEFAULT \'disponible\' NOT NULL, brand VARCHAR(100) DEFAULT NULL, model VARCHAR(100) DEFAULT NULL, color VARCHAR(50) DEFAULT NULL, acquisition_date DATE DEFAULT NULL, mileage INT DEFAULT NULL, last_maintenance_date DATE DEFAULT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, agency_id INT NOT NULL, UNIQUE INDEX UNIQ_FE00EAF338CEDFBE (registration_number), INDEX IDX_FE00EAF3CDEADB2A (agency_id), PRIMARY KEY (id)) DEFAULT CHARACTER SET utf8mb4');
         $this->addSql('CREATE TABLE `cities` (id INT AUTO_INCREMENT NOT NULL, name VARCHAR(100) NOT NULL, code VARCHAR(10) DEFAULT NULL, country VARCHAR(100) DEFAULT NULL, is_active SMALLINT DEFAULT 1 NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, UNIQUE INDEX UNIQ_D95DB16B5E237E06 (name), PRIMARY KEY (id)) DEFAULT CHARACTER SET utf8mb4');
+        $this->addSql('CREATE TABLE contact_messages (id INT AUTO_INCREMENT NOT NULL, name VARCHAR(100) NOT NULL, email VARCHAR(180) NOT NULL, subject VARCHAR(150) NOT NULL, message LONGTEXT NOT NULL, status VARCHAR(16) DEFAULT \'NEW\' NOT NULL, created_at DATETIME NOT NULL, read_at DATETIME DEFAULT NULL, ip_hash VARCHAR(64) NOT NULL, user_agent VARCHAR(512) DEFAULT NULL, read_by_id INT DEFAULT NULL, INDEX IDX_41278201F5675CD0 (read_by_id), INDEX idx_contact_message_status_created (status, created_at), INDEX idx_contact_message_email (email), PRIMARY KEY (id)) DEFAULT CHARACTER SET utf8mb4');
         $this->addSql('CREATE TABLE `device_tokens` (id INT AUTO_INCREMENT NOT NULL, token VARCHAR(255) NOT NULL, platform VARCHAR(20) NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, updated_at DATETIME DEFAULT NULL, user_id INT NOT NULL, UNIQUE INDEX UNIQ_794A60955F37A13B (token), INDEX IDX_794A6095A76ED395 (user_id), PRIMARY KEY (id)) DEFAULT CHARACTER SET utf8mb4');
-        $this->addSql('CREATE TABLE `faqs` (id INT AUTO_INCREMENT NOT NULL, question VARCHAR(255) NOT NULL, answer LONGTEXT NOT NULL, category VARCHAR(100) DEFAULT \'general\' NOT NULL, order_priority INT DEFAULT 0 NOT NULL, is_active TINYINT DEFAULT 1 NOT NULL, created_at VARCHAR(255) NOT NULL, updated_at VARCHAR(255) DEFAULT NULL, PRIMARY KEY (id)) DEFAULT CHARACTER SET utf8mb4');
+        $this->addSql('CREATE TABLE `faqs` (id INT AUTO_INCREMENT NOT NULL, question VARCHAR(255) NOT NULL, answer LONGTEXT NOT NULL, category VARCHAR(100) DEFAULT \'general\' NOT NULL, audience VARCHAR(16) DEFAULT \'ALL\' NOT NULL, order_priority INT DEFAULT 0 NOT NULL, is_active TINYINT DEFAULT 1 NOT NULL, created_at DATETIME NOT NULL, updated_at DATETIME DEFAULT NULL, PRIMARY KEY (id)) DEFAULT CHARACTER SET utf8mb4');
         $this->addSql('CREATE TABLE job_run (id INT AUTO_INCREMENT NOT NULL, command_name VARCHAR(191) NOT NULL, status VARCHAR(20) NOT NULL, started_at DATETIME NOT NULL, finished_at DATETIME DEFAULT NULL, duration_ms INT DEFAULT NULL, exit_code SMALLINT DEFAULT NULL, summary JSON DEFAULT NULL, issues JSON DEFAULT NULL, error_message LONGTEXT DEFAULT NULL, error_trace LONGTEXT DEFAULT NULL, host VARCHAR(191) DEFAULT NULL, triggered_by VARCHAR(20) DEFAULT NULL, INDEX idx_job_run_command_started (command_name, started_at), INDEX idx_job_run_status (status), PRIMARY KEY (id)) DEFAULT CHARACTER SET utf8mb4');
         $this->addSql('CREATE TABLE notification_user_states (id INT AUTO_INCREMENT NOT NULL, is_read TINYINT DEFAULT 0 NOT NULL, deleted_at DATETIME DEFAULT NULL, read_at DATETIME DEFAULT NULL, notification_id INT NOT NULL, user_id INT NOT NULL, INDEX IDX_810B5F31EF1A9D84 (notification_id), INDEX IDX_810B5F31A76ED395 (user_id), UNIQUE INDEX uniq_notification_user_state (notification_id, user_id), PRIMARY KEY (id)) DEFAULT CHARACTER SET utf8mb4');
         $this->addSql('CREATE TABLE `notifications` (id INT AUTO_INCREMENT NOT NULL, recipient_type VARCHAR(50) NOT NULL, recipient_id INT DEFAULT NULL, section VARCHAR(100) DEFAULT NULL, title VARCHAR(150) NOT NULL, content LONGTEXT NOT NULL, category VARCHAR(50) DEFAULT \'INFO\' NOT NULL, payload JSON DEFAULT NULL, is_read SMALLINT DEFAULT 0 NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, PRIMARY KEY (id)) DEFAULT CHARACTER SET utf8mb4');
@@ -48,6 +49,9 @@ final class Version20261022094426 extends AbstractMigration
         $this->addSql('CREATE TABLE reservation_reschedules (id INT AUTO_INCREMENT NOT NULL, old_total NUMERIC(10, 2) NOT NULL, new_total NUMERIC(10, 2) NOT NULL, difference NUMERIC(10, 2) NOT NULL, direction VARCHAR(20) NOT NULL, status VARCHAR(30) NOT NULL, requested_seats JSON NOT NULL, quote_expires_at DATETIME DEFAULT NULL, created_at DATETIME NOT NULL, reservation_id INT NOT NULL, from_trip_id INT NOT NULL, to_trip_id INT NOT NULL, INDEX IDX_E1598096B83297E7 (reservation_id), INDEX IDX_E159809623E2CDA1 (from_trip_id), INDEX IDX_E15980962B2413FB (to_trip_id), PRIMARY KEY (id)) DEFAULT CHARACTER SET utf8mb4');
         $this->addSql('CREATE TABLE `reservations` (id INT AUTO_INCREMENT NOT NULL, total_amount NUMERIC(10, 2) NOT NULL, momo_fee_amount NUMERIC(10, 2) DEFAULT NULL, payment_phone VARCHAR(20) NOT NULL, payment_method VARCHAR(50) NOT NULL, payment_status VARCHAR(30) DEFAULT \'en_attente\' NOT NULL, payment_status_unknown TINYINT DEFAULT 0 NOT NULL, transaction_reference VARCHAR(100) DEFAULT NULL, boarding_point VARCHAR(255) DEFAULT NULL, deboarding_point VARCHAR(255) DEFAULT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, payment_expires_at DATETIME DEFAULT NULL, reschedule_count INT DEFAULT 0 NOT NULL, last_rescheduled_at DATETIME DEFAULT NULL, user_id INT NOT NULL, trip_id INT NOT NULL, UNIQUE INDEX UNIQ_4DA239ED84D250 (transaction_reference), INDEX IDX_4DA239A76ED395 (user_id), INDEX IDX_4DA239A5BC2E0E (trip_id), PRIMARY KEY (id)) DEFAULT CHARACTER SET utf8mb4');
         $this->addSql('CREATE TABLE `reviews` (id INT AUTO_INCREMENT NOT NULL, rating INT NOT NULL, comment LONGTEXT DEFAULT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, user_id INT NOT NULL, agency_id INT NOT NULL, INDEX IDX_6970EB0FA76ED395 (user_id), INDEX IDX_6970EB0FCDEADB2A (agency_id), PRIMARY KEY (id)) DEFAULT CHARACTER SET utf8mb4');
+        $this->addSql('CREATE TABLE site_content_blocks (id INT AUTO_INCREMENT NOT NULL, block_key VARCHAR(80) NOT NULL, type VARCHAR(24) NOT NULL, payload JSON NOT NULL, position INT NOT NULL, status VARCHAR(16) NOT NULL, updated_at DATETIME NOT NULL, page_id INT NOT NULL, updated_by_id INT DEFAULT NULL, INDEX IDX_E78D3CDCC4663E4 (page_id), INDEX IDX_E78D3CDC896DBBDE (updated_by_id), INDEX idx_site_block_page_position (page_id, position), UNIQUE INDEX uniq_site_block_key_per_page (page_id, block_key), PRIMARY KEY (id)) DEFAULT CHARACTER SET utf8mb4');
+        $this->addSql('CREATE TABLE site_pages (id INT AUTO_INCREMENT NOT NULL, slug VARCHAR(32) NOT NULL, title VARCHAR(255) NOT NULL, meta_title VARCHAR(70) DEFAULT NULL, meta_description VARCHAR(160) DEFAULT NULL, status VARCHAR(16) NOT NULL, published_at DATETIME DEFAULT NULL, updated_at DATETIME NOT NULL, updated_by_id INT DEFAULT NULL, INDEX IDX_E42E3570896DBBDE (updated_by_id), UNIQUE INDEX uniq_site_page_slug (slug), PRIMARY KEY (id)) DEFAULT CHARACTER SET utf8mb4');
+        $this->addSql('CREATE TABLE site_settings (setting_key VARCHAR(40) NOT NULL, value LONGTEXT NOT NULL, updated_at DATETIME NOT NULL, updated_by_id INT DEFAULT NULL, INDEX IDX_E9081F1F896DBBDE (updated_by_id), PRIMARY KEY (setting_key)) DEFAULT CHARACTER SET utf8mb4');
         $this->addSql('CREATE TABLE `support_responses` (id INT AUTO_INCREMENT NOT NULL, message LONGTEXT NOT NULL, channel VARCHAR(20) DEFAULT \'client\' NOT NULL, created_at DATETIME NOT NULL, ticket_id INT NOT NULL, agent_id INT DEFAULT NULL, author_id INT DEFAULT NULL, INDEX IDX_878D0422700047D2 (ticket_id), INDEX IDX_878D04223414710B (agent_id), INDEX IDX_878D0422F675F31B (author_id), PRIMARY KEY (id)) DEFAULT CHARACTER SET utf8mb4');
         $this->addSql('CREATE TABLE `support_tickets` (id INT AUTO_INCREMENT NOT NULL, subject VARCHAR(255) NOT NULL, message LONGTEXT NOT NULL, category VARCHAR(50) NOT NULL, status VARCHAR(30) DEFAULT \'open\' NOT NULL, priority VARCHAR(20) DEFAULT \'medium\' NOT NULL, created_at DATETIME NOT NULL, updated_at DATETIME DEFAULT NULL, closed_at DATETIME DEFAULT NULL, first_response_at DATETIME DEFAULT NULL, sla_due_at DATETIME DEFAULT NULL, closed_reason LONGTEXT DEFAULT NULL, user_id INT NOT NULL, assigned_to_id INT DEFAULT NULL, reservation_id INT DEFAULT NULL, trip_id INT DEFAULT NULL, agency_id INT DEFAULT NULL, INDEX IDX_E9739508A76ED395 (user_id), INDEX IDX_E9739508F4BD7827 (assigned_to_id), INDEX IDX_E9739508B83297E7 (reservation_id), INDEX IDX_E9739508A5BC2E0E (trip_id), INDEX IDX_E9739508CDEADB2A (agency_id), PRIMARY KEY (id)) DEFAULT CHARACTER SET utf8mb4');
         $this->addSql('CREATE TABLE system_settings (id INT AUTO_INCREMENT NOT NULL, setting_key VARCHAR(100) NOT NULL, data JSON NOT NULL, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL, UNIQUE INDEX UNIQ_8CAF11475FA1E697 (setting_key), PRIMARY KEY (id)) DEFAULT CHARACTER SET utf8mb4');
@@ -66,6 +70,7 @@ final class Version20261022094426 extends AbstractMigration
         $this->addSql('ALTER TABLE `application_documents` ADD CONSTRAINT FK_26B108893E030ACD FOREIGN KEY (application_id) REFERENCES `partnership_applications` (id) ON DELETE CASCADE');
         $this->addSql('ALTER TABLE `baggages` ADD CONSTRAINT FK_FB4A59E6B83297E7 FOREIGN KEY (reservation_id) REFERENCES `reservations` (id) ON DELETE CASCADE');
         $this->addSql('ALTER TABLE `buses` ADD CONSTRAINT FK_FE00EAF3CDEADB2A FOREIGN KEY (agency_id) REFERENCES `agencies` (id) ON DELETE CASCADE');
+        $this->addSql('ALTER TABLE contact_messages ADD CONSTRAINT FK_41278201F5675CD0 FOREIGN KEY (read_by_id) REFERENCES `admins` (id) ON DELETE SET NULL');
         $this->addSql('ALTER TABLE `device_tokens` ADD CONSTRAINT FK_794A6095A76ED395 FOREIGN KEY (user_id) REFERENCES `users` (id) ON DELETE CASCADE');
         $this->addSql('ALTER TABLE notification_user_states ADD CONSTRAINT FK_810B5F31EF1A9D84 FOREIGN KEY (notification_id) REFERENCES `notifications` (id) ON DELETE CASCADE');
         $this->addSql('ALTER TABLE notification_user_states ADD CONSTRAINT FK_810B5F31A76ED395 FOREIGN KEY (user_id) REFERENCES `users` (id) ON DELETE CASCADE');
@@ -92,6 +97,10 @@ final class Version20261022094426 extends AbstractMigration
         $this->addSql('ALTER TABLE `reservations` ADD CONSTRAINT FK_4DA239A5BC2E0E FOREIGN KEY (trip_id) REFERENCES `trips` (id) ON DELETE RESTRICT');
         $this->addSql('ALTER TABLE `reviews` ADD CONSTRAINT FK_6970EB0FA76ED395 FOREIGN KEY (user_id) REFERENCES `users` (id) ON DELETE CASCADE');
         $this->addSql('ALTER TABLE `reviews` ADD CONSTRAINT FK_6970EB0FCDEADB2A FOREIGN KEY (agency_id) REFERENCES `agencies` (id) ON DELETE CASCADE');
+        $this->addSql('ALTER TABLE site_content_blocks ADD CONSTRAINT FK_E78D3CDCC4663E4 FOREIGN KEY (page_id) REFERENCES site_pages (id) ON DELETE CASCADE');
+        $this->addSql('ALTER TABLE site_content_blocks ADD CONSTRAINT FK_E78D3CDC896DBBDE FOREIGN KEY (updated_by_id) REFERENCES `admins` (id) ON DELETE SET NULL');
+        $this->addSql('ALTER TABLE site_pages ADD CONSTRAINT FK_E42E3570896DBBDE FOREIGN KEY (updated_by_id) REFERENCES `admins` (id) ON DELETE SET NULL');
+        $this->addSql('ALTER TABLE site_settings ADD CONSTRAINT FK_E9081F1F896DBBDE FOREIGN KEY (updated_by_id) REFERENCES `admins` (id) ON DELETE SET NULL');
         $this->addSql('ALTER TABLE `support_responses` ADD CONSTRAINT FK_878D0422700047D2 FOREIGN KEY (ticket_id) REFERENCES `support_tickets` (id) ON DELETE CASCADE');
         $this->addSql('ALTER TABLE `support_responses` ADD CONSTRAINT FK_878D04223414710B FOREIGN KEY (agent_id) REFERENCES `agents` (id) ON DELETE SET NULL');
         $this->addSql('ALTER TABLE `support_responses` ADD CONSTRAINT FK_878D0422F675F31B FOREIGN KEY (author_id) REFERENCES `users` (id) ON DELETE SET NULL');
@@ -129,6 +138,7 @@ final class Version20261022094426 extends AbstractMigration
         $this->addSql('ALTER TABLE `application_documents` DROP FOREIGN KEY FK_26B108893E030ACD');
         $this->addSql('ALTER TABLE `baggages` DROP FOREIGN KEY FK_FB4A59E6B83297E7');
         $this->addSql('ALTER TABLE `buses` DROP FOREIGN KEY FK_FE00EAF3CDEADB2A');
+        $this->addSql('ALTER TABLE contact_messages DROP FOREIGN KEY FK_41278201F5675CD0');
         $this->addSql('ALTER TABLE `device_tokens` DROP FOREIGN KEY FK_794A6095A76ED395');
         $this->addSql('ALTER TABLE notification_user_states DROP FOREIGN KEY FK_810B5F31EF1A9D84');
         $this->addSql('ALTER TABLE notification_user_states DROP FOREIGN KEY FK_810B5F31A76ED395');
@@ -155,6 +165,10 @@ final class Version20261022094426 extends AbstractMigration
         $this->addSql('ALTER TABLE `reservations` DROP FOREIGN KEY FK_4DA239A5BC2E0E');
         $this->addSql('ALTER TABLE `reviews` DROP FOREIGN KEY FK_6970EB0FA76ED395');
         $this->addSql('ALTER TABLE `reviews` DROP FOREIGN KEY FK_6970EB0FCDEADB2A');
+        $this->addSql('ALTER TABLE site_content_blocks DROP FOREIGN KEY FK_E78D3CDCC4663E4');
+        $this->addSql('ALTER TABLE site_content_blocks DROP FOREIGN KEY FK_E78D3CDC896DBBDE');
+        $this->addSql('ALTER TABLE site_pages DROP FOREIGN KEY FK_E42E3570896DBBDE');
+        $this->addSql('ALTER TABLE site_settings DROP FOREIGN KEY FK_E9081F1F896DBBDE');
         $this->addSql('ALTER TABLE `support_responses` DROP FOREIGN KEY FK_878D0422700047D2');
         $this->addSql('ALTER TABLE `support_responses` DROP FOREIGN KEY FK_878D04223414710B');
         $this->addSql('ALTER TABLE `support_responses` DROP FOREIGN KEY FK_878D0422F675F31B');
@@ -189,6 +203,7 @@ final class Version20261022094426 extends AbstractMigration
         $this->addSql('DROP TABLE `baggages`');
         $this->addSql('DROP TABLE `buses`');
         $this->addSql('DROP TABLE `cities`');
+        $this->addSql('DROP TABLE contact_messages');
         $this->addSql('DROP TABLE `device_tokens`');
         $this->addSql('DROP TABLE `faqs`');
         $this->addSql('DROP TABLE job_run');
@@ -206,6 +221,9 @@ final class Version20261022094426 extends AbstractMigration
         $this->addSql('DROP TABLE reservation_reschedules');
         $this->addSql('DROP TABLE `reservations`');
         $this->addSql('DROP TABLE `reviews`');
+        $this->addSql('DROP TABLE site_content_blocks');
+        $this->addSql('DROP TABLE site_pages');
+        $this->addSql('DROP TABLE site_settings');
         $this->addSql('DROP TABLE `support_responses`');
         $this->addSql('DROP TABLE `support_tickets`');
         $this->addSql('DROP TABLE system_settings');

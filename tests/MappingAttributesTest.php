@@ -7,6 +7,7 @@ namespace App\Tests;
 use App\Entity\Admin;
 use App\Entity\Agent;
 use App\Entity\FAQ;
+use App\Entity\FAQAudience;
 use App\Entity\NotificationUserState;
 use App\Entity\Reservation;
 use App\Entity\Ticket;
@@ -41,6 +42,16 @@ final class MappingAttributesTest extends TestCase
         $updatedAt = $this->column(FAQ::class, 'updatedAt');
         self::assertSame(Types::DATETIME_MUTABLE, $updatedAt->type);
         self::assertTrue($updatedAt->nullable);
+    }
+
+    public function testFaqAudienceUsesBackedEnumAndDefaultsToAll(): void
+    {
+        $faq = new FAQ();
+        self::assertSame(FAQAudience::ALL, $faq->getAudience());
+        self::assertSame(
+            FAQAudience::class,
+            $this->column(FAQ::class, 'audience')->enumType,
+        );
     }
 
     private function association(string $entity, string $property, string $attribute): object

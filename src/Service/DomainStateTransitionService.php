@@ -35,7 +35,7 @@ final class DomainStateTransitionService
     private const RESERVATION_PAYMENT = [
         'en_attente' => ['en_attente', 'paye', 'echoue', 'annule'],
         'paye' => ['paye', 'annule', 'rembourse', 'no_show'],
-        'echoue' => ['echoue', 'annule'],
+        'echoue' => ['echoue', 'en_attente', 'annule'],
         'annule' => ['annule', 'rembourse'],
         'rembourse' => ['rembourse'],
         'no_show' => ['no_show'],

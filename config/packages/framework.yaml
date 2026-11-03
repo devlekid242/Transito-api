@@ -15,6 +15,18 @@ framework:
             policy: fixed_window
             limit: '%env(int:default:transito.otp.phone_daily_limit:OTP_PHONE_DAILY_LIMIT)%'
             interval: '1 day'
+        payment_confirm_user:
+            policy: fixed_window
+            limit: '%env(int:default:transito.payment_confirm.user_limit:PAYMENT_CONFIRM_USER_LIMIT)%'
+            interval: '1 minute'
+        contact_message_ip:
+            policy: fixed_window
+            limit: '%env(int:default:transito.contact_message.ip_limit:CONTACT_MESSAGE_IP_LIMIT)%'
+            interval: '15 minutes'
+        enrollment_ip:
+            policy: fixed_window
+            limit: '%env(int:default:transito.enrollment.ip_limit:ENROLLMENT_IP_LIMIT)%'
+            interval: '1 hour'
 
     # Note that the session will be started ONLY if you read or write from it.
     session: true

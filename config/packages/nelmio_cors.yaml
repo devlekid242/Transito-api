@@ -1,14 +1,23 @@
 nelmio_cors:
     defaults:
         origin_regex: true
-        allow_origin: ['*'] # Autorise toutes les origines
-        allow_headers: ['*'] # Autorise tous les headers (Authorization, Content-Type, etc.)
+        allow_origin: ['%env(CORS_ALLOW_ORIGIN)%']
+        allow_headers: ['Authorization', 'Content-Type', 'Accept', 'X-Requested-With', 'X-Admin-Role', 'X-User-Role']
         allow_methods: ['GET', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE']
         expose_headers: []
-        max_age: 3600
+        max_age: 600
     paths:
-        '^/api/': # S'applique à toutes les routes qui commencent par /api/
-            allow_origin: ['*']
-            allow_headers: ['*']
-            allow_methods: ['POST', 'PUT', 'GET', 'DELETE', 'OPTIONS', 'PATCH']
-            max_age: 3600
+        '^/api/public/cities$':
+            allow_headers: ['Accept', 'If-None-Match']
+            allow_methods: ['GET', 'OPTIONS']
+            expose_headers: ['ETag']
+        '^/api/public/cities/\d+/image$':
+            allow_headers: ['Accept', 'If-None-Match']
+            allow_methods: ['GET', 'OPTIONS']
+            expose_headers: ['ETag']
+        '^/api/public/':
+            allow_headers: ['Accept', 'Content-Type']
+            allow_methods: ['GET', 'OPTIONS', 'POST']
+        '^/api/faqs$':
+            allow_headers: ['Accept']
+            allow_methods: ['GET', 'OPTIONS']

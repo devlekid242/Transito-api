@@ -16,6 +16,7 @@ use Symfony\Component\Validator\Constraints as Assert;
 
 #[ORM\Entity(repositoryClass: ApplicationRepository::class)]
 #[ORM\Table(name: '`partnership_applications`')]
+#[ORM\HasLifecycleCallbacks]
 /*
  * NOTE IMPORTANTE :
  * Toute la logique métier (soumission, statut, liste, détail, approbation, rejet)

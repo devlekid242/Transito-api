@@ -39,6 +39,7 @@ final class AirtelMoneyGateway implements MobileMoneyGatewayInterface
         private readonly string $currency = 'XAF',
         private readonly ?string $disbursementPin = null,        // PIN marchand en clair, JAMAIS logué
         private readonly ?string $disbursementPublicKeyPem = null, // clé publique RSA fournie par Airtel pour chiffrer le PIN
+        private readonly float $requestTimeoutSeconds = 5.0,
     ) {
     }
 
@@ -152,6 +153,8 @@ final class AirtelMoneyGateway implements MobileMoneyGatewayInterface
                     'client_secret' => $this->clientSecret,
                     'grant_type' => 'client_credentials',
                 ],
+                'timeout' => $this->requestTimeoutSeconds,
+                'max_duration' => $this->requestTimeoutSeconds,
             ]);
             $data = $response->toArray();
         } catch (HttpClientExceptionInterface $e) {
@@ -187,6 +190,8 @@ final class AirtelMoneyGateway implements MobileMoneyGatewayInterface
     {
         $expectedStatus = $options['expectedStatus'] ?? [200];
         unset($options['expectedStatus']);
+        $options['timeout'] ??= $this->requestTimeoutSeconds;
+        $options['max_duration'] ??= $this->requestTimeoutSeconds;
 
         try {
             $response = $this->httpClient->request($method, $this->baseUrl . $path, $options);

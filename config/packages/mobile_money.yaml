@@ -19,6 +19,7 @@ parameters:
     airtel.disbursement_public_key: '%env(default::AIRTEL_DISBURSEMENT_PUBLIC_KEY)%'
 
     transito.payment_webhook_secret: '%env(TRANSITO_PAYMENT_WEBHOOK_SECRET)%'
+    transito.mobile_money.request_timeout_seconds: 5
 
 services:
     _defaults:
@@ -44,6 +45,7 @@ services:
             $disbursementApiKey: '%momo.disbursement.api_key%'
             $currency: '%momo.currency%'
             $callbackHost: '%momo.callback_host%'
+            $requestTimeoutSeconds: '%env(float:default:transito.mobile_money.request_timeout_seconds:MOBILE_MONEY_REQUEST_TIMEOUT_SECONDS)%'
         tags: ['app.mobile_money_gateway']
 
     App\Service\MobileMoney\AirtelMoneyGateway:
@@ -57,6 +59,7 @@ services:
             $currency: '%airtel.currency%'
             $disbursementPin: '%airtel.disbursement_pin%'
             $disbursementPublicKeyPem: '%airtel.disbursement_public_key%'
+            $requestTimeoutSeconds: '%env(float:default:transito.mobile_money.request_timeout_seconds:MOBILE_MONEY_REQUEST_TIMEOUT_SECONDS)%'
         tags: ['app.mobile_money_gateway']
 
     App\Service\MobileMoney\MobileMoneyGatewayFactory:
