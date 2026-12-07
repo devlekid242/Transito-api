@@ -2,7 +2,8 @@
 
 namespace App\Controller;
 
-use App\Repository\SystemSettingRepository;
+use App\Service\MomoFeeService;
+use App\Service\PricingSettingsService;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\Routing\Attribute\Route;
@@ -10,55 +11,48 @@ use Symfony\Component\Routing\Attribute\Route;
 /**
  * Expose en LECTURE SEULE, sans authentification, le strict nécessaire pour
  * qu'un client (app mobile) calcule le prix exact d'une réservation :
- * frais de service plateforme + liste des opérateurs momo actifs avec leur
- * taux d'ENCAISSEMENT.
+ * frais de service, taux passerelle et liste des opérateurs actifs.
  *
- * Ne JAMAIS exposer ici : disbursementFeeRate (taux de décaissement, usage
- * interne uniquement), ni aucune autre clé de SystemSetting (security,
- * maintenanceMessage, etc.) — cette route est publique.
+ * Cette route n'expose aucune donnée interne de portefeuille ou de configuration.
  */
 #[Route('/api/public/payment-config')]
 class PublicPaymentConfigController extends AbstractController
 {
     public function __construct(
-        private readonly SystemSettingRepository $systemSettingRepository,
+        private readonly PricingSettingsService $pricingSettings,
+        private readonly MomoFeeService $momoFeeService,
     ) {
     }
 
     #[Route('', name: 'api_public_payment_config', methods: ['GET'])]
     public function __invoke(): JsonResponse
     {
-        $data = $this->systemSettingRepository->findOrCreateSystemSetting()->getData();
-
-        $platformFee = isset($data['platformFee']) && is_numeric($data['platformFee'])
-            ? (float) $data['platformFee']
-            : 500.0;
-
-        $operators = is_array($data['momoOperators'] ?? null) ? $data['momoOperators'] : [];
-        $publicOperators = [];
-        foreach ($operators as $operator) {
-            if (!is_array($operator) || empty($operator['enabled'])) {
-                continue;
+        $operators = $this->momoFeeService->listOperators(true);
+        $publicOperators = array_map(static function (array $operator): array {
+            $id = trim((string) ($operator['id'] ?? ''));
+            $name = trim((string) ($operator['name'] ?? ''));
+            if ($id === '' || $name === '') {
+                throw new \LogicException('Un opérateur de paiement actif est incomplet.');
             }
-            $publicOperators[] = [
-                'id' => (string) ($operator['id'] ?? ''),
-                'name' => (string) ($operator['name'] ?? ''),
-                // Seul le taux d'encaissement est pertinent côté client : c'est
-                // ce qui s'ajoute au prix qu'il va payer.
-                'collectionFeeRate' => (float) ($operator['collectionFeeRate'] ?? 0),
+
+            return [
+                'id' => $id,
+                'name' => $name,
             ];
+        }, $operators);
+        if ($publicOperators === []) {
+            throw new \LogicException('Aucun opérateur de paiement actif n’est configuré.');
         }
 
         return $this->json([
             'success' => true,
             'data' => [
-                'platformFee' => $platformFee,
+                'serviceFee' => $this->pricingSettings->getServiceFee(),
+                'gatewayRateBps' => $this->pricingSettings->getGatewayRateBps(),
                 'momoOperators' => $publicOperators,
             ],
         ], JsonResponse::HTTP_OK, [
-            // Réponse peu volatile : évite de re-solliciter la base à chaque
-            // ouverture du formulaire de réservation.
-            'Cache-Control' => 'public, max-age=60',
+            'Cache-Control' => 'no-store',
         ]);
     }
 }

@@ -4,9 +4,11 @@ namespace App\Service;
 
 use App\Entity\Wallet;
 use App\Entity\WalletTransaction;
+use App\Entity\ReservationPriceSnapshot;
 use App\Repository\WalletRepository;
 use App\Repository\WalletTransactionRepository;
 use App\Repository\PaymentLogRepository;
+use Doctrine\ORM\EntityManagerInterface;
 
 /**
  * Contrôle en lecture seule de l'intégrité des wallets.
@@ -21,6 +23,7 @@ final class FinancialReconciliationService
         private WalletRepository $walletRepository,
         private WalletTransactionRepository $walletTransactionRepository,
         private PaymentLogRepository $paymentLogRepository,
+        private EntityManagerInterface $em,
     ) {}
 
     public function reconcile(?Wallet $wallet = null): array
@@ -383,10 +386,20 @@ final class FinancialReconciliationService
                     continue;
                 }
 
+                $initialSnapshot = $this->em->getRepository(ReservationPriceSnapshot::class)->findOneBy([
+                    'reservation' => $reservation,
+                    'version' => 1,
+                ]);
+                if (!$initialSnapshot) {
+                    $issues[] = sprintf('Paiement #%d / réservation #%d : snapshot de prix initial absent.', $payment->getId(), $reservation->getId());
+                    continue;
+                }
                 $paymentAmount = $payment->getAmount() ?? '0.00';
-                $expectedNet = bcsub($paymentAmount, number_format(WalletService::PLATFORM_FEE, 2, '.', ''), 2);
-                if (bccomp($expectedNet, '0.00', 2) < 0) {
-                    $issues[] = sprintf('Paiement #%d : montant inférieur aux frais plateforme.', $payment->getId());
+                $expectedTotal = $initialSnapshot->getTotalPaid() . '.00';
+                $expectedNet = $initialSnapshot->getTicketAmount() . '.00';
+                $expectedServiceFee = $initialSnapshot->getServiceFeeAmount() . '.00';
+                if (bccomp($paymentAmount, $expectedTotal, 2) !== 0) {
+                    $issues[] = sprintf('Paiement #%d : montant %s différent du snapshot initial %s.', $payment->getId(), $paymentAmount, $expectedTotal);
                     continue;
                 }
 
@@ -418,8 +431,8 @@ final class FinancialReconciliationService
                         $issues[] = sprintf('Paiement #%d / réservation #%d : double commission plateforme détectée.', $payment->getId(), $reservation->getId());
                     } elseif (count($feeRowsForWallet) === 0) {
                         $issues[] = sprintf('Paiement #%d / réservation #%d : commission plateforme absente.', $payment->getId(), $reservation->getId());
-                    } elseif (bccomp($feeRowsForWallet[0]->getAmount() ?? '0.00', number_format(WalletService::PLATFORM_FEE, 2, '.', ''), 2) !== 0) {
-                        $issues[] = sprintf('Paiement #%d / réservation #%d : commission %s, attendu %s.', $payment->getId(), $reservation->getId(), $feeRowsForWallet[0]->getAmount(), number_format(WalletService::PLATFORM_FEE, 2, '.', ''));
+                    } elseif (bccomp($feeRowsForWallet[0]->getAmount() ?? '0.00', $expectedServiceFee, 2) !== 0) {
+                        $issues[] = sprintf('Paiement #%d / réservation #%d : frais de service %s, attendu %s.', $payment->getId(), $reservation->getId(), $feeRowsForWallet[0]->getAmount(), $expectedServiceFee);
                     }
                 }
             }

@@ -71,6 +71,9 @@ final class PaymentSettlementService
             if ($status === 'SUCCESS' && (!$providerReference || trim($providerReference) === '')) {
                 throw new \RuntimeException('Successful payment is missing the provider reference.');
             }
+            if ($status === 'SUCCESS') {
+                $reservation->assertPricingSnapshotInvariant();
+            }
 
             if ($providerReference !== null && trim($providerReference) !== '') {
                 $sameProviderLog = $this->em->getRepository(PaymentLog::class)->findOneBy([

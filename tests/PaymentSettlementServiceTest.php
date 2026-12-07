@@ -10,6 +10,7 @@ use App\Entity\PaymentLog;
 use App\Entity\PaymentIntent;
 use App\Entity\RefundRequest;
 use App\Entity\Reservation;
+use App\Entity\ReservationPriceSnapshot;
 use App\Entity\Ticket;
 use App\Entity\Trip;
 use App\Entity\User;
@@ -34,6 +35,7 @@ use App\Service\MobileMoney\MobileMoneyGatewayInterface;
 use App\Service\MobileMoney\MobileMoneyStatus;
 use App\Service\NotificationBroadcastService;
 use App\Service\PaymentSettlementService;
+use App\Service\PricingService;
 use App\Service\RescheduleService;
 use App\Service\WalletService;
 use App\Controller\PaymentController;
@@ -109,7 +111,7 @@ final class PaymentSettlementServiceTest extends TestCase
 
             self::assertSame(409, $response->getStatusCode());
             self::assertSame('en_attente', $harness['reservation']->getPaymentStatus());
-            self::assertSame('1250.00', $harness['reservation']->getTotalAmount());
+            self::assertSame(1250, $harness['reservation']->getTotalAmount());
         }
     }
 
@@ -508,7 +510,7 @@ final class PaymentSettlementServiceTest extends TestCase
             $harness['wallet'],
             new DomainStateTransitionService(),
             $harness['auditLogger'],
-            new RescheduleService($harness['entityManager'], $harness['wallet'], $harness['auditLogger']),
+            new RescheduleService($harness['entityManager'], $harness['wallet'], $harness['auditLogger'], new PricingService()),
             $this->createFactory($this->createGateway(new MobileMoneyStatus(MobileMoneyStatus::PENDING))),
             $harness['service'],
             $this->createMock(RateLimiterFactoryInterface::class),
@@ -929,10 +931,25 @@ final class PaymentSettlementServiceTest extends TestCase
         $reservation = (new Reservation())
             ->setUser(new User())
             ->setTrip($trip)
-            ->setTotalAmount('1250.00')
+            ->setPricingSnapshot(750, 500, 0, 1250, 400)
             ->setPaymentStatus($reservationStatus);
+        $priceSnapshot = new ReservationPriceSnapshot(
+            reservation: $reservation,
+            trip: $trip,
+            version: 1,
+            reason: 'booking',
+            ticketAmount: 750,
+            serviceFeeAmount: 500,
+            gatewayFeeAmount: 0,
+            totalPaid: 1250,
+            gatewayRateBps: 400,
+            pricingVersion: PricingService::PRICING_VERSION,
+        );
+        $reservation->assignPriceSnapshot($priceSnapshot);
         $ticket = (new Ticket())
             ->setReservation($reservation)
+            ->setTicketAmount(750)
+            ->setServiceFeeAmount(500)
             ->setStatus('en_attente');
         (new \ReflectionProperty(Ticket::class, 'id'))->setValue($ticket, 1);
 
@@ -1114,7 +1131,7 @@ final class PaymentSettlementServiceTest extends TestCase
             $harness['wallet'],
             new DomainStateTransitionService(),
             $harness['auditLogger'],
-            new RescheduleService($harness['entityManager'], $harness['wallet'], $harness['auditLogger']),
+            new RescheduleService($harness['entityManager'], $harness['wallet'], $harness['auditLogger'], new PricingService()),
             $this->createFactory($gateway),
             $harness['service'],
             $limiterFactory,

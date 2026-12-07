@@ -7,6 +7,7 @@ use App\Entity\PaymentLog;
 use App\Entity\PaymentIntent;
 use App\Entity\ReservationReschedule;
 use App\Entity\Reservation;
+use App\Entity\RefundRequest;
 use App\Entity\Ticket;
 use App\Entity\User;
 use App\Service\DomainStateTransitionService;
@@ -105,6 +106,12 @@ class PaymentController extends AbstractController
                 $connection->rollBack();
                 return new JsonResponse(['error' => 'Vous n’êtes pas autorisé à initier le paiement de cette réservation.'], 403);
             }
+            try {
+                $reservation->assertPricingSnapshotInvariant();
+            } catch (\LogicException) {
+                $connection->rollBack();
+                return new JsonResponse(['error' => 'Cette réservation ne possède pas un snapshot de prix payable.'], 409);
+            }
             $paymentExpiresAt = $reservation->getPaymentExpiresAt();
             if ($paymentExpiresAt !== null && $paymentExpiresAt <= new \DateTime()) {
                 $connection->rollBack();
@@ -171,7 +178,10 @@ class PaymentController extends AbstractController
             // pouvait afficher un montant différent de ce qui était réellement dû.
             // On recalcule désormais TOUJOURS depuis la réservation, seule
             // source de vérité, comme le fait déjà BookingController::create().
-            $amount = $reservation->getTotalAmount();
+            $amount = $reservation->getTotalAmountXaf();
+            if ($amount === null) {
+                throw new \LogicException('Snapshot de paiement manquant après validation.');
+            }
 
             $log = new PaymentLog();
             $log->setReservation($reservation);
@@ -180,7 +190,7 @@ class PaymentController extends AbstractController
             $log->setOperator($method);
             $reference = Uuid4Generator::generate();
             $log->setReference($reference);
-            $log->setAmount((string)$amount);
+            $log->setAmount((string) $amount);
             $log->setStatus('PENDING');
             $log->setRawResponse(null);
 
@@ -236,6 +246,96 @@ class PaymentController extends AbstractController
             throw $e;
         }
     }
+
+    #[Route('/api/payments/reschedule-intents/{reference}/initiate', name: 'reschedule_payment_intent_initiate', methods: ['POST'])]
+    public function initiateReschedulePayment(string $reference): JsonResponse
+    {
+        $user = $this->getUser();
+        if (!$user instanceof User) {
+            return new JsonResponse(['error' => 'Authentification requise.'], 401);
+        }
+
+        $connection = $this->em->getConnection();
+        $connection->beginTransaction();
+        try {
+            $intent = $this->em->getRepository(PaymentIntent::class)->findOneBy(['reference' => $reference]);
+            if (!$intent || $intent->getUser()?->getId() !== $user->getId()) {
+                $connection->rollBack();
+                return new JsonResponse(['error' => 'Intention de paiement introuvable.'], 404);
+            }
+            $intent = $this->em->getRepository(PaymentIntent::class)->find(
+                $intent->getId(),
+                LockMode::PESSIMISTIC_WRITE,
+            );
+            $adjustment = $intent?->getReschedule();
+            $reservation = $intent?->getReservation();
+            if (!$intent || !$adjustment || !$reservation) {
+                throw new \RuntimeException('L’intention de paiement est incomplète.');
+            }
+            if ($intent->getStatus() !== PaymentIntent::STATUS_PENDING
+                || $adjustment->getStatus() !== ReservationReschedule::STATUS_PAYMENT_PENDING) {
+                $connection->commit();
+                return new JsonResponse(['error' => 'Cette intention de paiement n’est plus en attente.'], 409);
+            }
+            if ($adjustment->getQuoteExpiresAt() && $adjustment->getQuoteExpiresAt() <= new \DateTimeImmutable()) {
+                $intent->setStatus(PaymentIntent::STATUS_FAILED)->setProcessedAt(new \DateTimeImmutable());
+                $adjustment->setStatus(ReservationReschedule::STATUS_FAILED);
+                $this->em->persist($intent);
+                $this->em->persist($adjustment);
+                $this->em->flush();
+                $connection->commit();
+                return new JsonResponse(['error' => 'Le devis de report a expiré.'], 409);
+            }
+            if ($intent->getInitiatedAt() !== null) {
+                $connection->commit();
+                return new JsonResponse([
+                    'success' => true,
+                    'transactionId' => $intent->getReference(),
+                    'status' => PaymentIntent::STATUS_PENDING,
+                    'idempotent' => true,
+                ], 202);
+            }
+            $intent->markInitiated();
+            $this->em->persist($intent);
+            $this->em->flush();
+            $connection->commit();
+        } catch (\Throwable $exception) {
+            if ($connection->isTransactionActive()) {
+                $connection->rollBack();
+            }
+            return new JsonResponse(['error' => $exception->getMessage()], 409);
+        }
+
+        try {
+            $this->mobileMoneyGatewayFactory->get($intent->getOperator())->requestToPay(
+                referenceId: $intent->getReference(),
+                amount: $intent->getAmount(),
+                msisdn: $reservation->getPaymentPhone(),
+                externalId: $intent->getReference(),
+                payerMessage: MobileMoneyTextSanitizer::sanitize(sprintf('Reschedule #%d', $adjustment->getId())),
+                payeeNote: 'Transito',
+            );
+        } catch (\App\Service\MobileMoney\MobileMoneyException $exception) {
+            $this->logger->warning('Initiation Mobile Money du report incertaine; le statut reste à réconcilier.', [
+                'paymentIntentId' => $intent->getId(),
+                'exceptionClass' => $exception::class,
+                'providerHttpStatus' => $exception->getHttpStatusCode(),
+            ]);
+            return new JsonResponse([
+                'success' => true,
+                'transactionId' => $intent->getReference(),
+                'status' => PaymentIntent::STATUS_PENDING,
+                'message' => 'La demande a été enregistrée. Le statut sera vérifié auprès du fournisseur.',
+            ], 202);
+        }
+
+        return new JsonResponse([
+            'success' => true,
+            'transactionId' => $intent->getReference(),
+            'status' => PaymentIntent::STATUS_PENDING,
+        ], 202);
+    }
+
 
     /** Consulte le fournisseur avec la référence conservée dans le journal puis règle le paiement. */
     public function confirm(Request $request): JsonResponse
@@ -418,6 +518,11 @@ class PaymentController extends AbstractController
             || ($status === 'SUCCESS' && !$providerReference)) {
             return new JsonResponse(['error' => 'reference, amount, paidAt and a valid status are required; SUCCESS also requires providerReference.'], 400);
         }
+        try {
+            $paidAt = new \DateTimeImmutable($paidAtRaw);
+        } catch (\Throwable) {
+            return new JsonResponse(['error' => 'Invalid paidAt.'], 400);
+        }
 
         // Les reports utilisent un PaymentIntent distinct : ils ne doivent
         // jamais passer dans le flux PaymentLog d'une réservation initiale.
@@ -426,20 +531,29 @@ class PaymentController extends AbstractController
             if (bccomp($intent->getAmount(), $amount, 2) !== 0) {
                 return new JsonResponse(['error' => 'Payment intent amount mismatch.'], 409);
             }
-            if ($intent->getStatus() === PaymentIntent::STATUS_SUCCESS) {
-                return new JsonResponse(['success' => true, 'status' => 'SUCCESS', 'idempotent' => true], 200);
+            if (in_array($intent->getStatus(), [
+                PaymentIntent::STATUS_SUCCESS,
+                PaymentIntent::STATUS_FAILED,
+                PaymentIntent::STATUS_REFUND_PENDING,
+            ], true)) {
+                return new JsonResponse(['success' => true, 'status' => $intent->getStatus(), 'idempotent' => true], 200);
             }
             $connection = $this->em->getConnection();
             $connection->beginTransaction();
             try {
                 $intent = $this->em->getRepository(PaymentIntent::class)->find($intent->getId(), \Doctrine\DBAL\LockMode::PESSIMISTIC_WRITE);
                 if (!$intent) throw new \RuntimeException('Payment intent not found.');
+                if (in_array($intent->getStatus(), [
+                    PaymentIntent::STATUS_SUCCESS,
+                    PaymentIntent::STATUS_FAILED,
+                    PaymentIntent::STATUS_REFUND_PENDING,
+                ], true)) {
+                    $connection->commit();
+                    return new JsonResponse(['success' => true, 'status' => $intent->getStatus(), 'idempotent' => true], 200);
+                }
                 $adjustment = $intent->getReschedule();
                 if (!$adjustment || $adjustment->getStatus() !== ReservationReschedule::STATUS_PAYMENT_PENDING) {
                     throw new \RuntimeException('Le report associé n’est plus en attente de paiement.');
-                }
-                if ($adjustment->getQuoteExpiresAt() && $adjustment->getQuoteExpiresAt() < new \DateTimeImmutable()) {
-                    throw new \RuntimeException('Le devis de report a expiré.');
                 }
                 $intent->setProviderReference((string) $providerReference)->setRawResponse($rawBody)->setProcessedAt(new \DateTimeImmutable())->setStatus($status);
                 if ($status === 'FAILED') {
@@ -452,8 +566,67 @@ class PaymentController extends AbstractController
                 }
                 $reservation = $intent->getReservation();
                 if (!$reservation) throw new \RuntimeException('Réservation du report introuvable.');
-                $this->walletService->applyRescheduleAdjustment($reservation, $adjustment->getDifference());
+                if ($adjustment->getQuoteExpiresAt() && $adjustment->getQuoteExpiresAt() < new \DateTimeImmutable()) {
+                    $user = $intent->getUser();
+                    $agency = $reservation->getTrip()?->getAgency();
+                    if (!$user || !$agency) {
+                        throw new \RuntimeException('Impossible de tracer le remboursement du paiement de report tardif.');
+                    }
+
+                    $latePayment = (new PaymentLog())
+                        ->setReservation($reservation)
+                        ->setUser($user)
+                        ->setOperator($intent->getOperator())
+                        ->setReference(Uuid4Generator::generate())
+                        ->setProviderReference(is_string($providerReference) ? $providerReference : null)
+                        ->setAmount($amount)
+                        ->setStatus('REFUND_PENDING')
+                        ->setRawResponse($rawBody)
+                        ->setProcessedAt(new \DateTime())
+                        ->setProviderPaidAt($paidAt)
+                        ->setLatePaymentRefund(true);
+                    $refundRequest = (new RefundRequest())
+                        ->setAgency($agency)
+                        ->setReservation($reservation)
+                        ->setReschedule($adjustment)
+                        ->setPaymentLog($latePayment)
+                        ->setRequestedBy($user)
+                        ->setRequestedAmount($amount)
+                        ->setReason('Paiement de report reçu après expiration du devis; remboursement intégral requis.');
+
+                    $intent->setStatus(PaymentIntent::STATUS_REFUND_PENDING);
+                    $adjustment->setStatus(ReservationReschedule::STATUS_LATE_REFUND_REQUIRED);
+                    $this->em->persist($latePayment);
+                    $this->em->persist($refundRequest);
+                    $this->em->persist($intent);
+                    $this->em->persist($adjustment);
+                    $this->em->flush();
+                    $this->auditLogger->record(
+                        'RESCHEDULE_PAYMENT_LATE_REFUND_REQUIRED',
+                        'PaymentIntent',
+                        (string) $intent->getId(),
+                        ['status' => PaymentIntent::STATUS_PENDING],
+                        ['status' => PaymentIntent::STATUS_REFUND_PENDING],
+                        ['reservationId' => $reservation->getId(), 'refundRequestId' => $refundRequest->getId(), 'amount' => $amount],
+                    );
+                    $this->logger->critical('Un paiement de report reçu après expiration requiert un remboursement.', [
+                        'paymentIntentId' => $intent->getId(),
+                        'refundRequestId' => $refundRequest->getId(),
+                    ]);
+                    $this->em->flush();
+                    $connection->commit();
+                    return new JsonResponse([
+                        'success' => true,
+                        'status' => PaymentIntent::STATUS_REFUND_PENDING,
+                        'refundRequestId' => $refundRequest->getId(),
+                    ], 202);
+                }
+
+                $intent->setStatus(PaymentIntent::STATUS_SUCCESS);
+                $adjustment->setStatus(ReservationReschedule::STATUS_READY);
                 $this->em->persist($intent);
+                $this->em->persist($adjustment);
+                $this->em->flush();
                 $this->rescheduleService->finalize($adjustment);
                 $this->em->flush();
                 $this->auditLogger->record(
@@ -476,12 +649,6 @@ class PaymentController extends AbstractController
         $log = $this->em->getRepository(PaymentLog::class)->findOneBy(['reference' => $reference]);
         if (!$log) {
             return new JsonResponse(['error' => 'Transaction not found.'], 404);
-        }
-
-        try {
-            $paidAt = new \DateTimeImmutable($paidAtRaw);
-        } catch (\Throwable) {
-            return new JsonResponse(['error' => 'Invalid paidAt.'], 400);
         }
 
         try {

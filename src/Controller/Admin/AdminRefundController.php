@@ -947,11 +947,11 @@ class AdminRefundController extends AbstractController
     /**
      * Calculate net refund amount (amount minus platform fee if applicable)
      */
-    private function calculateNetRefundAmount(RefundRequest $refundRequest): float
+    private function calculateNetRefundAmount(RefundRequest $refundRequest): string
     {
         $reservation = $refundRequest->getReservation();
         if (!$reservation) {
-            return (float) $refundRequest->getRequestedAmount();
+            throw new \RuntimeException('Réservation introuvable pour calculer le remboursement.');
         }
 
         return $refundRequest->getNetAmount();
@@ -1075,10 +1075,11 @@ class AdminRefundController extends AbstractController
                     throw new \RuntimeException('Le report associé ne nécessite pas de remboursement.');
                 }
                 $expected = bcsub('0.00', $difference, 2);
-                if (bccomp($expected, (string) $refundRequest->getRequestedAmount(), 2) !== 0) {
+                if (bccomp($expected, (string) $refundRequest->getRequestedAmount(), 2) !== 0
+                    || (int) $refundRequest->getRefundAmount() !== (int) $expected) {
                     throw new \RuntimeException('Le montant du remboursement de report ne correspond pas à la différence de prix.');
                 }
-                $tx = $this->walletService->applyRescheduleAdjustment($reservation, $difference);
+                $tx = $this->rescheduleService->finalize($reschedule);
                 if (!$tx) {
                     throw new \RuntimeException('Impossible de débiter la différence de report.');
                 }
@@ -1138,10 +1139,6 @@ class AdminRefundController extends AbstractController
             $refundRequest->setAdminNote($reason);
 
             $this->em->persist($refundRequest);
-
-            if ($reschedule) {
-                $this->rescheduleService->finalize($reschedule);
-            }
 
             // A reschedule refund does NOT cancel/refund the original reservation.
             // It only settles the price difference; the reservation is finalized

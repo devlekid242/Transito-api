@@ -54,15 +54,15 @@ final class AgencyOperationalImpactService
                 if ($reservation->getPaymentStatus() === 'paye') {
                     $tripPaid++;
                     $paidReservations++;
-                    $gross = (string) $reservation->getTotalAmount();
-                    $fee = number_format(WalletService::PLATFORM_FEE, 2, '.', '');
-                    $net = bcsub($gross, $fee, 2);
-                    if (bccomp($net, '0.00', 2) < 0) {
-                        $net = '0.00';
+                    $ticketAmount = $reservation->getTicketAmount();
+                    $serviceFeeAmount = $reservation->getServiceFeeAmount();
+                    if ($ticketAmount === null || $serviceFeeAmount === null) {
+                        throw new \LogicException('Un snapshot XAF est requis pour calculer l’exposition financière.');
                     }
+                    $net = $ticketAmount . '.00';
                     $tripAmount = bcadd($tripAmount, $net, 2);
                     $paidAmount = bcadd($paidAmount, $net, 2);
-                    $platformFees = bcadd($platformFees, bccomp($gross, $fee, 2) >= 0 ? $fee : $gross, 2);
+                    $platformFees = bcadd($platformFees, $serviceFeeAmount . '.00', 2);
                 } elseif ($reservation->getPaymentStatus() === 'en_attente') {
                     $tripPending++;
                     $pendingReservations++;

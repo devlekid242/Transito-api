@@ -7,7 +7,6 @@ use ApiPlatform\Metadata\Get;
 use ApiPlatform\Metadata\GetCollection;
 use App\Repository\RefundRequestRepository;
 use App\Entity\PaymentLog;
-use App\Service\WalletService;
 use App\Entity\ReservationReschedule;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -326,49 +325,27 @@ class RefundRequest
         return $this->status === self::STATUS_APPROVED;
     }
 
-    /**
-     * Get the net amount that would be debited from the agency wallet
-     * This is the amount that was originally credited to the agency (gross amount - platform fee - momo fee)
-     *
-     * ⚠️ CALCUL DE SECOURS UNIQUEMENT. Ce montant utilise
-     * WalletService::PLATFORM_FEE, une CONSTANTE FIGÉE à 500 FCFA — pas la
-     * valeur réellement configurée dans SystemSetting::data['platformFee']
-     * (modifiable par un admin via /api/admin/settings). Une entité ne peut
-     * pas proprement injecter SystemSettingRepository pour lire la valeur
-     * live. Si le frais plateforme a été changé depuis la réservation
-     * concernée, ce calcul sera FAUX.
-     *
-     * → Pour tout nouveau code (notamment AdminRefundController::processRefund),
-     * préférez WalletService::computeReservationNetAmount($reservation),
-     * qui lit le vrai frais plateforme configuré ET déduit le frais momo
-     * d'encaissement de la même façon que
-     * WalletService::creditForReservationPayment() — garantissant que le
-     * montant remboursé correspond exactement au montant qui avait été
-     * crédité à l'agence.
-     */
-    public function getNetAmount(): float
+    /** Returns the integer-XAF amount owed to the agency or requested for a reschedule refund. */
+    public function getNetAmount(): string
     {
         $reservation = $this->getReservation();
         if (!$reservation) {
-            return 0.0;
+            throw new \LogicException('Une réservation est requise pour calculer le remboursement.');
         }
 
-        // A reschedule refund is only the price difference. The original
-        // 500 FCFA platform fee was already charged on the initial booking
-        // and must never be deducted again or refunded here.
         if ($this->reschedule) {
-            return max(0.0, (float) $this->requestedAmount);
+            if ($this->requestedAmount === null) {
+                throw new \LogicException('Le montant du remboursement de report est absent.');
+            }
+
+            return $this->requestedAmount;
         }
 
-        // The net amount is the reservation total minus platform fee minus
-        // the momo collection fee charged to the client (pass-through, never
-        // due to the agency — see Reservation::getMomoFeeAmount()).
-        $grossAmount = (float) $reservation->getTotalAmount();
-        $platformFee = WalletService::PLATFORM_FEE;
-        $momoFee = $reservation->getMomoFeeAmount() !== null
-            ? (float) $reservation->getMomoFeeAmount()
-            : 0.0;
+        $ticketAmount = $reservation->getTicketAmount();
+        if ($ticketAmount === null) {
+            throw new \LogicException('Le snapshot ticket_amount est requis pour calculer le remboursement.');
+        }
 
-        return max(0.0, round($grossAmount - $platformFee - $momoFee, 2));
+        return $ticketAmount . '.00';
     }
 }

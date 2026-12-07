@@ -431,7 +431,11 @@ class PayoutService
      */
     private function recordDisbursementFee(PayoutTransaction $payout): void
     {
-        $fee = $this->momoFeeService->disbursementFee($payout->getOperator(), $payout->getAmount());
+        $rescheduleRefund = $payout->getPurpose() === PayoutTransaction::PURPOSE_REFUND
+            && $payout->getRefundRequest()?->getReschedule() !== null;
+        $fee = $rescheduleRefund
+            ? $this->rescheduleRefundDisbursementFee($payout->getAmount())
+            : $this->momoFeeService->disbursementFee($payout->getOperator(), $payout->getAmount());
         if (bccomp($fee, '0.00', 2) <= 0) {
             return;
         }
@@ -442,6 +446,23 @@ class PayoutService
 
         $this->walletService->recordMomoDisbursementFee($payout->getOperator(), $fee, $label);
         $this->em->flush();
+    }
+
+    private function rescheduleRefundDisbursementFee(string $amount): string
+    {
+        if (!preg_match('/^(\d+)(?:\.00)?$/', trim($amount), $matches)) {
+            throw new \InvalidArgumentException('Le remboursement de report doit être un montant entier XAF.');
+        }
+        $digits = ltrim($matches[1], '0');
+        $digits = $digits === '' ? '0' : $digits;
+        $max = (string) PHP_INT_MAX;
+        if (strlen($digits) > strlen($max) || (strlen($digits) === strlen($max) && strcmp($digits, $max) > 0)) {
+            throw new \OverflowException('Le montant du remboursement dépasse la capacité de calcul XAF.');
+        }
+        $amountXaf = (int) $digits;
+        $feeXaf = intdiv($amountXaf, 100) + ($amountXaf % 100 === 0 ? 0 : 1);
+
+        return $feeXaf . '.00';
     }
 
     private function newRefundAttempt(

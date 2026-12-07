@@ -14,6 +14,7 @@ class PaymentIntent
     public const STATUS_SUCCESS = 'SUCCESS';
     public const STATUS_FAILED = 'FAILED';
     public const STATUS_CANCELLED = 'CANCELLED';
+    public const STATUS_REFUND_PENDING = 'REFUND_PENDING';
 
     #[ORM\Id, ORM\GeneratedValue, ORM\Column]
     private ?int $id = null;
@@ -57,6 +58,9 @@ class PaymentIntent
     #[ORM\Column(name: 'processed_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
     private ?\DateTimeImmutable $processedAt = null;
 
+    #[ORM\Column(name: 'initiated_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $initiatedAt = null;
+
     public function __construct()
     {
         $this->createdAt = new \DateTimeImmutable();
@@ -86,4 +90,6 @@ class PaymentIntent
     public function getCreatedAt(): \DateTimeImmutable { return $this->createdAt; }
     public function getProcessedAt(): ?\DateTimeImmutable { return $this->processedAt; }
     public function setProcessedAt(?\DateTimeImmutable $processedAt): static { $this->processedAt = $processedAt; return $this; }
+    public function getInitiatedAt(): ?\DateTimeImmutable { return $this->initiatedAt; }
+    public function markInitiated(): static { $this->initiatedAt ??= new \DateTimeImmutable(); return $this; }
 }

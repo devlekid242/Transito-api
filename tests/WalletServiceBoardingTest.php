@@ -7,11 +7,13 @@ use App\Entity\Agency;
 use App\Entity\Agent;
 use App\Entity\PaymentLog;
 use App\Entity\Reservation;
+use App\Entity\ReservationPriceSnapshot;
 use App\Entity\Ticket;
 use App\Entity\Trip;
 use App\Entity\Wallet;
 use App\Entity\WalletTransaction;
 use App\Service\StatusMapperService;
+use App\Service\PricingService;
 use App\Service\WalletService;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\EntityManagerInterface;
@@ -98,11 +100,27 @@ class WalletServiceBoardingTest extends TestCase
 
         $reservation = new Reservation();
         $reservation->setPaymentStatus('paye');
-        $reservation->setTotalAmount('100.00');
+        $reservation->setPricingSnapshot(80, 10, 10, 100, 400);
         $reservation->setTrip($trip);
+        $priceSnapshot = new ReservationPriceSnapshot(
+            reservation: $reservation,
+            trip: $trip,
+            version: 1,
+            reason: 'booking',
+            ticketAmount: 80,
+            serviceFeeAmount: 10,
+            gatewayFeeAmount: 10,
+            totalPaid: 100,
+            gatewayRateBps: 400,
+            pricingVersion: PricingService::PRICING_VERSION,
+        );
+        $reservation->assignPriceSnapshot($priceSnapshot);
 
         $ticket = new Ticket();
         $ticket->setReservation($reservation);
+        $ticket->setTicketAmount(80);
+        $ticket->setServiceFeeAmount(10);
+        (new \ReflectionProperty(Ticket::class, 'id'))->setValue($ticket, 1);
 
         $paymentLog = new PaymentLog();
         $paymentLog->setReservation($reservation);
@@ -151,7 +169,8 @@ class WalletServiceBoardingTest extends TestCase
         $walletService = new WalletService($entityManager);
 
         $firstTransaction = $walletService->processTicketBoarding($ticket);
-        $this->assertSame('80.00', $ticket->getSettlementAmount());
+        $this->assertNull($ticket->getSettlementAmount());
+        $this->assertSame(80, $ticket->getTicketAmount());
         $this->assertSame('70.00', $wallet->getBlockedBalance());
         $this->assertSame('90.00', $wallet->getAvailableBalance());
         $this->assertSame('80.00', $firstTransaction?->getAmount());

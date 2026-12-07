@@ -24,9 +24,6 @@ use App\Repository\SystemSettingRepository;
  */
 class MomoFeeService
 {
-    /** Taux de secours (%) si un opérateur n'est pas / plus configuré. */
-    private const DEFAULT_RATE = 3.0;
-
     public function __construct(
         private readonly SystemSettingRepository $systemSettingRepository,
     ) {
@@ -69,15 +66,6 @@ class MomoFeeService
     }
 
     /**
-     * Frais d'ENCAISSEMENT pour un opérateur, calculé sur une base donnée
-     * (prix billet + frais app). À ajouter au total facturé au client.
-     */
-    public function collectionFee(string $operatorId, string $baseAmount): string
-    {
-        return $this->applyRate($baseAmount, $this->rateFor($operatorId, 'collectionFeeRate'));
-    }
-
-    /**
      * Frais de DÉCAISSEMENT pour un opérateur, calculé sur le montant
      * transféré. C'est un coût plateforme : ne jamais le déduire du montant
      * reçu par le bénéficiaire (client remboursé / agence qui retire).
@@ -91,11 +79,18 @@ class MomoFeeService
     {
         $operator = $this->getOperator($operatorId);
         if (!$operator || !array_key_exists($field, $operator)) {
-            return self::DEFAULT_RATE;
+            throw new \LogicException(sprintf('Le taux de décaissement de l’opérateur "%s" n’est pas configuré.', $operatorId));
         }
 
+        if (!is_numeric($operator[$field])) {
+            throw new \LogicException(sprintf('Le taux de décaissement de l’opérateur "%s" est invalide.', $operatorId));
+        }
         $rate = (float) $operator[$field];
-        return $rate >= 0 ? $rate : self::DEFAULT_RATE;
+        if ($rate < 0 || $rate > 100) {
+            throw new \LogicException(sprintf('Le taux de décaissement de l’opérateur "%s" est hors limites.', $operatorId));
+        }
+
+        return $rate;
     }
 
     private function applyRate(string $baseAmount, float $ratePercent): string

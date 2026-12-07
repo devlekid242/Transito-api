@@ -16,7 +16,7 @@ use Doctrine\ORM\EntityManagerInterface;
  * Centralise l'annulation d'un voyage par l'agence.
  *
  * Règle métier : une annulation de voyage avant départ invalide les billets,
- * libère les places et crée une demande de remboursement NET (prix - 500 FCFA)
+ * libère les places et crée une demande de remboursement limitée au montant billet
  * pour chaque réservation réellement payée. Le remboursement reste soumis à
  * validation administrative, conformément au modèle Transito.
  */
@@ -90,14 +90,7 @@ final class TripCancellationService
 
                 if ($reservation->getPaymentStatus() === 'paye') {
                     $paidReservations[] = $reservation;
-                    $net = bcsub(
-                        (string) $reservation->getTotalAmount(),
-                        number_format(WalletService::PLATFORM_FEE, 2, '.', ''),
-                        2
-                    );
-                    if (bccomp($net, '0.00', 2) < 0) {
-                        $net = '0.00';
-                    }
+                    $net = $this->walletService->computeReservationNetAmount($reservation);
                     $refundableTotal = bcadd($refundableTotal, $net, 2);
                 }
             }
@@ -130,14 +123,7 @@ final class TripCancellationService
                     ]);
 
                     if (!$existing) {
-                        $refundAmount = bcsub(
-                            (string) $reservation->getTotalAmount(),
-                            number_format(WalletService::PLATFORM_FEE, 2, '.', ''),
-                            2
-                        );
-                        if (bccomp($refundAmount, '0.00', 2) < 0) {
-                            $refundAmount = '0.00';
-                        }
+                        $refundAmount = $this->walletService->computeReservationNetAmount($reservation);
 
                         $refund = new RefundRequest();
                         $refund->setAgency($lockedTrip->getAgency());
@@ -240,9 +226,6 @@ final class TripCancellationService
 
     private function netReservationAmount(Reservation $reservation): string
     {
-        $gross = number_format((float) $reservation->getTotalAmount(), 2, '.', '');
-        $fee = number_format(WalletService::PLATFORM_FEE, 2, '.', '');
-        $net = bcsub($gross, $fee, 2);
-        return bccomp($net, '0.00', 2) < 0 ? '0.00' : $net;
+        return $this->walletService->computeReservationNetAmount($reservation);
     }
 }

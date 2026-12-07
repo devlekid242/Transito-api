@@ -18,7 +18,14 @@ use Symfony\Component\Serializer\Attribute\Groups;
  * calculer un solde).
  */
 #[ORM\Entity(repositoryClass: WalletTransactionRepository::class)]
-#[ORM\Table(name: '`wallet_transactions`')]
+#[ORM\Table(
+    name: '`wallet_transactions`',
+    uniqueConstraints: [
+        new ORM\UniqueConstraint(name: 'UNIQ_WALLET_TX_SOURCE_SCOPE', columns: ['source', 'idempotency_scope']),
+        new ORM\UniqueConstraint(name: 'UNIQ_WALLET_TX_SOURCE_TICKET', columns: ['source', 'ticket_id']),
+        new ORM\UniqueConstraint(name: 'UNIQ_WALLET_TX_SOURCE_WITHDRAWAL', columns: ['source', 'withdrawal_request_id']),
+    ]
+)]
 #[ApiResource(
     normalizationContext: ['groups' => ['wallet_tx:read']],
     operations: [
@@ -58,6 +65,7 @@ class WalletTransaction
     // retenue de l'opérateur au règlement — ce n'est ni un revenu ni une
     // dépense de la plateforme. Voir WalletService::recordMomoCollectionFee().
     public const SOURCE_MOMO_COLLECTION_FEE = 'MOMO_COLLECTION_FEE';
+    public const SOURCE_GATEWAY_COLLECTION_FEE = 'GATEWAY_COLLECTION_FEE';
     // Frais momo de DÉCAISSEMENT (commission MTN/Airtel sur un remboursement
     // ou un retrait partenaire) : DÉBITE réellement le portefeuille
     // plateforme. Coût absorbé par la plateforme, jamais répercuté sur le
@@ -93,6 +101,9 @@ class WalletTransaction
     #[Groups(['wallet_tx:read'])]
     private ?string $source = null;
 
+    #[ORM\Column(name: 'idempotency_scope', length: 150, nullable: true)]
+    private ?string $idempotencyScope = null;
+
     #[ORM\Column(type: Types::DECIMAL, precision: 12, scale: 2)]
     #[Groups(['wallet_tx:read'])]
     private ?string $amount = null;
@@ -125,6 +136,14 @@ class WalletTransaction
     #[ORM\JoinColumn(name: 'reservation_id', referencedColumnName: 'id', nullable: true, onDelete: 'SET NULL')]
     #[Groups(['wallet_tx:read'])]
     private ?Reservation $reservation = null;
+
+    #[ORM\ManyToOne(targetEntity: ReservationPriceSnapshot::class)]
+    #[ORM\JoinColumn(name: 'pricing_snapshot_id', referencedColumnName: 'id', nullable: true, onDelete: 'SET NULL')]
+    private ?ReservationPriceSnapshot $pricingSnapshot = null;
+
+    #[ORM\ManyToOne(targetEntity: Ticket::class)]
+    #[ORM\JoinColumn(name: 'ticket_id', referencedColumnName: 'id', nullable: true, onDelete: 'SET NULL')]
+    private ?Ticket $ticket = null;
 
     #[ORM\ManyToOne(targetEntity: WithdrawalRequest::class)]
     #[ORM\JoinColumn(name: 'withdrawal_request_id', referencedColumnName: 'id', nullable: true, onDelete: 'SET NULL')]
@@ -191,6 +210,46 @@ class WalletTransaction
     {
         $this->source = $source;
         return $this;
+    }
+
+    public function getIdempotencyScope(): ?string
+    {
+        return $this->idempotencyScope;
+    }
+
+    public function setReservationIdempotencyScope(Reservation $reservation): static
+    {
+        $this->idempotencyScope = 'reservation:' . $this->requiredEntityId($reservation->getId());
+        return $this;
+    }
+
+    public function setTicketIdempotencyScope(Ticket $ticket): static
+    {
+        $this->ticket = $ticket;
+        $this->idempotencyScope = 'ticket:' . $this->requiredEntityId($ticket->getId());
+        return $this;
+    }
+
+    public function setWithdrawalIdempotencyScope(WithdrawalRequest $withdrawal): static
+    {
+        $this->idempotencyScope = 'withdrawal:' . $this->requiredEntityId($withdrawal->getId());
+        return $this;
+    }
+
+    public function setSnapshotIdempotencyScope(ReservationPriceSnapshot $snapshot): static
+    {
+        $this->pricingSnapshot = $snapshot;
+        $this->idempotencyScope = 'snapshot:' . $this->requiredEntityId($snapshot->getId());
+        return $this;
+    }
+
+    private function requiredEntityId(?int $id): int
+    {
+        if ($id === null) {
+            throw new \LogicException('Un identifiant persistant est requis pour créer la clé idempotente du ledger.');
+        }
+
+        return $id;
     }
 
     public function getAmount(): ?string
@@ -267,6 +326,28 @@ class WalletTransaction
     public function setReservation(?Reservation $reservation): static
     {
         $this->reservation = $reservation;
+        return $this;
+    }
+
+    public function getPricingSnapshot(): ?ReservationPriceSnapshot
+    {
+        return $this->pricingSnapshot;
+    }
+
+    public function setPricingSnapshot(?ReservationPriceSnapshot $snapshot): static
+    {
+        $this->pricingSnapshot = $snapshot;
+        return $this;
+    }
+
+    public function getTicket(): ?Ticket
+    {
+        return $this->ticket;
+    }
+
+    public function setTicket(?Ticket $ticket): static
+    {
+        $this->ticket = $ticket;
         return $this;
     }
 

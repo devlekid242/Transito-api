@@ -12,6 +12,7 @@ class ReservationReschedule
     public const STATUS_READY = 'READY';
     public const STATUS_PAYMENT_PENDING = 'PAYMENT_PENDING';
     public const STATUS_REFUND_REQUIRED = 'REFUND_REQUIRED';
+    public const STATUS_LATE_REFUND_REQUIRED = 'LATE_REFUND_REQUIRED';
     public const STATUS_COMPLETED = 'COMPLETED';
     public const STATUS_FAILED = 'FAILED';
 
@@ -38,6 +39,18 @@ class ReservationReschedule
 
     #[ORM\Column(type: Types::DECIMAL, precision: 10, scale: 2)]
     private string $difference = '0.00';
+
+    #[ORM\Column(name: 'ticket_amount_delta', type: Types::INTEGER, options: ['default' => 0])]
+    private int $ticketAmountDelta = 0;
+
+    #[ORM\Column(name: 'adjustment_payment_amount', type: Types::INTEGER, options: ['default' => 0])]
+    private int $adjustmentPaymentAmount = 0;
+
+    #[ORM\Column(name: 'gateway_fee_delta', type: Types::INTEGER, options: ['default' => 0])]
+    private int $gatewayFeeDelta = 0;
+
+    #[ORM\Column(name: 'refund_amount', type: Types::INTEGER, options: ['default' => 0])]
+    private int $refundAmount = 0;
 
     #[ORM\Column(length: 20)]
     private string $direction = 'NONE';
@@ -72,6 +85,14 @@ class ReservationReschedule
     public function setNewTotal(string $value): static { $this->newTotal = $value; return $this; }
     public function getDifference(): string { return $this->difference; }
     public function setDifference(string $value): static { $this->difference = $value; return $this; }
+    public function getTicketAmountDelta(): int { return $this->ticketAmountDelta; }
+    public function setTicketAmountDelta(int $value): static { $this->ticketAmountDelta = $value; return $this; }
+    public function getAdjustmentPaymentAmount(): int { return $this->adjustmentPaymentAmount; }
+    public function setAdjustmentPaymentAmount(int $value): static { $this->adjustmentPaymentAmount = $value; return $this; }
+    public function getGatewayFeeDelta(): int { return $this->gatewayFeeDelta; }
+    public function setGatewayFeeDelta(int $value): static { $this->gatewayFeeDelta = $value; return $this; }
+    public function getRefundAmount(): int { return $this->refundAmount; }
+    public function setRefundAmount(int $value): static { $this->refundAmount = $value; return $this; }
     public function getDirection(): string { return $this->direction; }
     public function setDirection(string $value): static { $this->direction = $value; return $this; }
     public function getStatus(): string { return $this->status; }

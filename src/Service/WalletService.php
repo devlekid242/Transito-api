@@ -6,6 +6,7 @@ use App\Entity\Agency;
 use App\Entity\PaymentLog;
 use App\Entity\RefundRequest;
 use App\Entity\Reservation;
+use App\Entity\ReservationPriceSnapshot;
 use App\Entity\Ticket;
 use App\Entity\User;
 use App\Entity\Wallet;
@@ -14,7 +15,6 @@ use App\Entity\WithdrawalRequest;
 use App\Repository\RefundRequestRepository;
 use App\Repository\TicketRepository;
 use App\Repository\WithdrawalRequestRepository;
-use App\Repository\SystemSettingRepository;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\DBAL\LockMode;
 
@@ -30,46 +30,10 @@ use Doctrine\DBAL\LockMode;
  */
 class WalletService
 {
-    /**
-     * @deprecated Valeur de secours uniquement. La valeur réelle appliquée
-     * vient désormais de SystemSetting::data['platformFee'] (voir
-     * getPlatformFee()), modifiable par un admin via
-     * PUT /api/admin/settings. Avant ce correctif, cette constante était
-     * lue directement dans WalletService/BookingController/AdminRefundController
-     * sans jamais consulter les paramètres système : modifier "platformFee"
-     * dans le back-office n'avait donc AUCUN effet réel. Conservée ici
-     * uniquement en cas d'indisponibilité de SystemSettingRepository.
-     */
-    public const PLATFORM_FEE = 500.00;
-
     public function __construct(
         private EntityManagerInterface $em,
         private ?RefundRequestRepository $refundRequestRepository = null,
-        private ?TicketRepository $ticketRepository = null,
-        private ?WithdrawalRequestRepository $withdrawalRequestRepository = null,
-        private ?SystemSettingRepository $systemSettingRepository = null,
-        private ?MomoFeeService $momoFeeService = null,
     ) {}
-
-    /**
-     * Frais plateforme réellement applicable, lu depuis les paramètres
-     * système. Remplace toute lecture directe de self::PLATFORM_FEE.
-     */
-    public function getPlatformFee(): string
-    {
-        if ($this->systemSettingRepository) {
-            try {
-                $data = $this->systemSettingRepository->findOrCreateSystemSetting()->getData();
-                if (isset($data['platformFee']) && is_numeric($data['platformFee'])) {
-                    return number_format((float) $data['platformFee'], 2, '.', '');
-                }
-            } catch (\Throwable) {
-                // Paramètres illisibles : on retombe sur la valeur historique plutôt que de bloquer un paiement.
-            }
-        }
-
-        return number_format(self::PLATFORM_FEE, 2, '.', '');
-    }
 
     /**
      * Frais momo d'ENCAISSEMENT figé sur cette réservation (voir
@@ -97,17 +61,13 @@ class WalletService
      */
     public function computeReservationNetAmount(Reservation $reservation): string
     {
-        $grossAmount = $this->money($reservation->getTotalAmount());
-        $platformFee = $this->getPlatformFee();
-        $momoFee = $this->getMomoFeeAmount($reservation);
-
-        $netAmount = bcsub(bcsub($grossAmount, $platformFee, 2), $momoFee, 2);
-        return bccomp($netAmount, '0.00', 2) === -1 ? '0.00' : $netAmount;
+        $reservation->assertPricingSnapshotInvariant();
+        return $this->money((string) $reservation->getTicketAmount());
     }
 
     public function hasConfirmedReservationPayment(Reservation $reservation): bool
     {
-        $totalAmount = $reservation->getTotalAmount();
+        $totalAmount = $reservation->getTotalAmountXaf();
         if ($reservation->getPaymentStatus() !== 'paye' || $totalAmount === null) {
             return false;
         }
@@ -132,54 +92,36 @@ class WalletService
     }
 
     /**
-     * Capture l'état complet du wallet dans le ledger. balanceAfter reste
-     * compatible avec l'ancien schéma et représente le solde disponible.
-     */
-    /**
-     * Affecte exactement le montant net de la réservation aux billets.
+     * A reservation snapshot is payable only when per-ticket snapshots match
+     * the exact ticket and service-fee totals stored on the parent.
      *
-     * La division est tronquée à 2 décimales pour tous les billets sauf le
-     * dernier, qui reçoit le reliquat. La somme est donc toujours exacte.
+     * @param Ticket[] $tickets
      */
-    private function ensureTicketSettlementAmounts(Reservation $reservation, string $netAmount): array
+    private function assertTicketPricingSnapshots(Reservation $reservation, array $tickets): void
     {
-        $tickets = $this->em->getRepository(Ticket::class)->findBy(
-            ['reservation' => $reservation],
-            ['id' => 'ASC']
-        );
+        $reservation->assertPricingSnapshotInvariant();
         if ($tickets === []) {
-            return [];
+            throw new \RuntimeException('Aucune ligne de billet ne correspond au snapshot de la réservation.');
         }
 
-        $allAssigned = true;
-        $assignedTotal = '0.00';
+        $ticketTotal = 0;
+        $serviceFeeTotal = 0;
         foreach ($tickets as $ticket) {
-            if ($ticket->getSettlementAmount() === null) {
-                $allAssigned = false;
-                break;
+            $ticketAmount = $ticket->getTicketAmount();
+            $serviceFeeAmount = $ticket->getServiceFeeAmount();
+            if ($ticketAmount === null || $serviceFeeAmount === null) {
+                throw new \RuntimeException('Un billet ne possède pas de snapshot de prix XAF complet.');
             }
-            $assignedTotal = bcadd($assignedTotal, $ticket->getSettlementAmount(), 2);
-        }
-
-        if ($allAssigned && bccomp($assignedTotal, $netAmount, 2) === 0) {
-            return $tickets;
-        }
-
-        $count = count($tickets);
-        $base = bcdiv($netAmount, (string) $count, 2);
-        $running = '0.00';
-        foreach ($tickets as $index => $ticket) {
-            if ($index === $count - 1) {
-                $amount = bcsub($netAmount, $running, 2);
-            } else {
-                $amount = $base;
-                $running = bcadd($running, $amount, 2);
+            if ($ticketTotal > PHP_INT_MAX - $ticketAmount || $serviceFeeTotal > PHP_INT_MAX - $serviceFeeAmount) {
+                throw new \OverflowException('Le total des snapshots de billets dépasse la capacité XAF.');
             }
-            $ticket->setSettlementAmount($amount);
-            $this->em->persist($ticket);
+            $ticketTotal += $ticketAmount;
+            $serviceFeeTotal += $serviceFeeAmount;
         }
 
-        return $tickets;
+        if ($ticketTotal !== $reservation->getTicketAmount() || $serviceFeeTotal !== $reservation->getServiceFeeAmount()) {
+            throw new \RuntimeException('Les snapshots des billets ne correspondent pas au snapshot de la réservation.');
+        }
     }
 
     /** Normalise un montant décimal sans utiliser de float pour les calculs financiers. */
@@ -195,23 +137,9 @@ class WalletService
     }
 
     /**
-     * Normalise un montant signe. Utilisé uniquement pour les ajustements
-     * financiers où une différence peut être positive (supplément) ou
-     * négative (remboursement). Aucun calcul n'est effectué en float.
+     * Capture l'état complet du wallet dans le ledger. balanceAfter reste
+     * compatible avec l'ancien schéma et représente le solde disponible.
      */
-    private function signedMoney(mixed $value): string
-    {
-        $value = trim((string) $value);
-        if ($value === '' || !preg_match('/^-?\d+(?:\.\d{1,2})?$/', $value)) {
-            throw new \InvalidArgumentException('Montant financier signé invalide.');
-        }
-
-        $negative = str_starts_with($value, '-');
-        $absolute = $negative ? substr($value, 1) : $value;
-        $normalized = $this->money($absolute);
-        return ($negative && bccomp($normalized, '0.00', 2) !== 0) ? '-' . $normalized : $normalized;
-    }
-
     private function snapshotTransaction(WalletTransaction $transaction, Wallet $wallet): void
     {
         $transaction->setBalanceAfter($wallet->getAvailableBalance());
@@ -255,11 +183,18 @@ class WalletService
      */
     public function creditForReservationPayment(Reservation $reservation): array
     {
+        $reservation->assertPricingSnapshotInvariant();
+        $pricingSnapshot = $reservation->getCurrentPriceSnapshot();
+        if (!$pricingSnapshot) {
+            throw new \RuntimeException('Le snapshot versionné de prix est absent.');
+        }
         $trip = $reservation->getTrip();
         $agency = $trip?->getAgency();
         if (!$agency) {
-            return ['credit' => null, 'fee' => null];
+            throw new \RuntimeException('Agence introuvable pour le règlement de la réservation.');
         }
+        $tickets = $this->em->getRepository(Ticket::class)->findBy(['reservation' => $reservation], ['id' => 'ASC']);
+        $this->assertTicketPricingSnapshots($reservation, $tickets);
 
         $existingCredit = $this->em->getRepository(WalletTransaction::class)->findOneBy([
             'reservation' => $reservation,
@@ -277,13 +212,9 @@ class WalletService
         $wallet = $this->getOrCreateWallet($agency);
         $wallet = $this->em->getRepository(Wallet::class)->find($wallet->getId(), LockMode::PESSIMISTIC_WRITE) ?? $wallet;
 
-        $platformFee = $this->getPlatformFee();
-        $momoFee = $this->getMomoFeeAmount($reservation);
-        $netAmount = $this->computeReservationNetAmount($reservation);
-
-        // Verrouille la répartition nette au niveau de chaque billet afin que
-        // boarding/no-show utilisent exactement les mêmes montants.
-        $this->ensureTicketSettlementAmounts($reservation, $netAmount);
+        $platformFee = $this->money((string) $reservation->getServiceFeeAmount());
+        $gatewayFee = $this->money((string) $reservation->getGatewayFeeAmount());
+        $netAmount = $this->money((string) $reservation->getTicketAmount());
 
         // 1) Crédit au Solde Bloqué de l'agence (fonds indisponibles en attente d'embarquement)
         $newBlocked = bcadd($wallet->getBlockedBalance(), $netAmount, 2);
@@ -298,6 +229,8 @@ class WalletService
         $creditTx->setFeeAmount($platformFee);
         $this->snapshotTransaction($creditTx, $wallet);
         $creditTx->setReservation($reservation);
+        $creditTx->setPricingSnapshot($pricingSnapshot);
+        $creditTx->setReservationIdempotencyScope($reservation);
         $creditTx->setDescription(sprintf('Paiement réservation #%d (net crédité au solde bloqué agence en attente embarquement)', $reservation->getId()));
         $this->em->persist($creditTx);
 
@@ -315,19 +248,15 @@ class WalletService
         $platformFeeTx->setAmount($platformFee);
         $this->snapshotTransaction($platformFeeTx, $platformWallet);
         $platformFeeTx->setReservation($reservation);
+        $platformFeeTx->setPricingSnapshot($pricingSnapshot);
+        $platformFeeTx->setReservationIdempotencyScope($reservation);
         $platformFeeTx->setDescription(sprintf('Commission plateforme réservation #%d', $reservation->getId()));
         $this->em->persist($platformFeeTx);
 
         $this->em->persist($wallet);
         $this->em->persist($platformWallet);
 
-        // 3) Traçabilité du frais momo d'encaissement (pass-through, aucune
-        // mutation de solde : il compense la retenue de l'opérateur au
-        // règlement, ce n'est ni un revenu ni une dépense tant que le
-        // rapprochement bancaire n'a pas confirmé le taux réellement appliqué).
-        if (bccomp($momoFee, '0.00', 2) > 0 && $reservation->getPaymentMethod()) {
-            $this->recordMomoCollectionFee($reservation, (string) $reservation->getPaymentMethod(), $momoFee);
-        }
+        $this->recordGatewayCollectionFee($reservation, $gatewayFee, $pricingSnapshot);
 
         return ['credit' => $creditTx, 'fee' => $platformFeeTx];
     }
@@ -368,6 +297,40 @@ class WalletService
             $operatorId,
             $reservation->getId()
         ));
+        $this->em->persist($tx);
+
+        return $tx;
+    }
+
+    public function recordGatewayCollectionFee(
+        Reservation $reservation,
+        string $feeAmount,
+        ?ReservationPriceSnapshot $snapshot = null,
+    ): WalletTransaction
+    {
+        $feeAmount = $this->money($feeAmount);
+        $snapshot ??= $reservation->getCurrentPriceSnapshot();
+        if (!$snapshot || $snapshot->getReservation() !== $reservation) {
+            throw new \RuntimeException('Le snapshot de prix est requis pour tracer les frais de collecte.');
+        }
+        $existing = $this->em->getRepository(WalletTransaction::class)->findOneBy([
+            'pricingSnapshot' => $snapshot,
+            'source' => WalletTransaction::SOURCE_GATEWAY_COLLECTION_FEE,
+        ]);
+        if ($existing) {
+            return $existing;
+        }
+
+        $platformWallet = $this->getOrCreatePlatformWallet();
+        $tx = new WalletTransaction();
+        $tx->setWallet($platformWallet);
+        $tx->setType(WalletTransaction::TYPE_DEBIT);
+        $tx->setSource(WalletTransaction::SOURCE_GATEWAY_COLLECTION_FEE);
+        $tx->setAmount($feeAmount);
+        $this->snapshotTransaction($tx, $platformWallet);
+        $tx->setReservation($reservation);
+        $tx->setSnapshotIdempotencyScope($snapshot);
+        $tx->setDescription(sprintf('Frais de collecte passerelle réservation #%d', $reservation->getId()));
         $this->em->persist($tx);
 
         return $tx;
@@ -428,6 +391,11 @@ class WalletService
         if (!$this->hasConfirmedReservationPayment($reservation)) {
             throw new \RuntimeException('Un billet ne peut pas être embarqué sans paiement confirmé.');
         }
+        $reservation->assertPricingSnapshotInvariant();
+        $this->assertTicketPricingSnapshots(
+            $reservation,
+            $this->em->getRepository(Ticket::class)->findBy(['reservation' => $reservation], ['id' => 'ASC']),
+        );
 
         $trip = $reservation->getTrip();
         $agency = $trip?->getAgency();
@@ -463,21 +431,18 @@ class WalletService
 
         // Idempotence de la ligne de déblocage pour ce billet précis.
         $existingBoarding = $this->em->getRepository(WalletTransaction::class)->findOneBy([
-            'reservation' => $reservation,
+            'ticket' => $ticket,
             'source' => WalletTransaction::SOURCE_TICKET_BOARDED,
-            'description' => sprintf('Embarquement validé billet #%d', $ticket->getId()),
         ]);
         if ($existingBoarding) {
             return $existingBoarding;
         }
 
-        $netReservationAmount = $this->money($creditAmount);
-        $this->ensureTicketSettlementAmounts($reservation, $netReservationAmount);
-        $ticketSettlement = $ticket->getSettlementAmount();
-        if ($ticketSettlement === null || !preg_match('/^\d+(?:\.\d{1,2})?$/', $ticketSettlement) || bccomp($ticketSettlement, '0.00', 2) <= 0) {
-            throw new \RuntimeException('Le montant de règlement de ce billet est invalide.');
+        $ticketSettlement = $ticket->getTicketAmount();
+        if ($ticketSettlement === null) {
+            throw new \RuntimeException('Le snapshot de montant du billet est absent.');
         }
-        $ticketNetAmount = $this->money($ticketSettlement);
+        $ticketNetAmount = $this->money((string) $ticketSettlement);
 
         $reservationTransactions = $this->em->getRepository(WalletTransaction::class)->findBy([
             'reservation' => $reservation,
@@ -565,6 +530,8 @@ class WalletService
         $tx->setAmount($ticketNetAmount);
         $this->snapshotTransaction($tx, $wallet);
         $tx->setReservation($reservation);
+        $tx->setPricingSnapshot($reservation->getCurrentPriceSnapshot());
+        $tx->setTicketIdempotencyScope($ticket);
         $tx->setDescription(sprintf('Embarquement validé billet #%d', $ticket->getId()));
 
         $this->em->persist($wallet);
@@ -587,6 +554,7 @@ class WalletService
             return null;
         }
 
+        $reservation->assertPricingSnapshotInvariant();
         $creditTx = $this->em->getRepository(WalletTransaction::class)->findOneBy([
             'reservation' => $reservation,
             'type' => WalletTransaction::TYPE_CREDIT,
@@ -607,7 +575,14 @@ class WalletService
 
         $wallet = $this->getOrCreateWallet($agency);
         $wallet = $this->em->getRepository(Wallet::class)->find($wallet->getId(), LockMode::PESSIMISTIC_WRITE) ?? $wallet;
-        $netAmount = $this->money($creditTx->getAmount());
+        $snapshotAmount = $reservation->getTicketAmount();
+        if ($snapshotAmount === null) {
+            throw new \RuntimeException('Le snapshot du montant billet de la réservation est absent.');
+        }
+        $netAmount = $this->money((string) $snapshotAmount);
+        if ($creditTx->getAmount() === null || bccomp($this->money($creditTx->getAmount()), $netAmount, 2) !== 0) {
+            throw new \RuntimeException('Le crédit agence ne correspond pas au snapshot ticket_amount.');
+        }
 
         $blocked = $wallet->getBlockedBalance();
         $available = $wallet->getAvailableBalance();
@@ -643,6 +618,8 @@ class WalletService
         $tx->setAmount($netAmount);
         $this->snapshotTransaction($tx, $wallet);
         $tx->setReservation($reservation);
+        $tx->setPricingSnapshot($reservation->getCurrentPriceSnapshot());
+        $tx->setReservationIdempotencyScope($reservation);
         $tx->setDescription(sprintf('Remboursement réservation #%d (%s)', $reservation->getId(), $reason ?? 'Annulation'));
 
         $this->em->persist($wallet);
@@ -658,48 +635,53 @@ class WalletService
      * Aucun frais plateforme supplémentaire n'est créé : les 500 FCFA ont déjà
      * été encaissés sur la réservation initiale.
      */
-    public function applyRescheduleAdjustment(Reservation $reservation, string $difference): ?WalletTransaction
-    {
-        $difference = $this->signedMoney($difference);
-        if (bccomp($difference, '0.00', 2) === 0) {
+    public function applyRescheduleAdjustment(
+        Reservation $reservation,
+        int $ticketAmountDelta,
+        ReservationPriceSnapshot $snapshot,
+    ): ?WalletTransaction {
+        if ($snapshot->getReservation() !== $reservation) {
+            throw new \InvalidArgumentException('Le snapshot de report appartient à une autre réservation.');
+        }
+        if ($ticketAmountDelta === 0) {
             return null;
         }
 
-        $trip = $reservation->getTrip();
-        $agency = $trip?->getAgency();
+        $agency = $reservation->getTrip()?->getAgency();
         if (!$agency) {
             throw new \RuntimeException('Agence introuvable pour le report.');
         }
 
         $wallet = $this->getOrCreateWallet($agency);
         $wallet = $this->em->getRepository(Wallet::class)->find($wallet->getId(), LockMode::PESSIMISTIC_WRITE) ?? $wallet;
+        $absoluteDelta = $ticketAmountDelta > 0 ? $ticketAmountDelta : -$ticketAmountDelta;
+        $ledgerAmount = $this->money((string) $absoluteDelta);
 
-        $tickets = $this->em->getRepository(Ticket::class)->findBy(['reservation' => $reservation], ['id' => 'ASC']);
-        $oldNet = $this->computeReservationNetAmount($reservation);
-        $newNet = $this->money(bcadd($oldNet, $difference, 2));
-        $this->ensureTicketSettlementAmounts($reservation, $newNet);
-
-        if (bccomp($difference, '0.00', 2) === 1) {
-            $wallet->setBlockedBalance(bcadd($wallet->getBlockedBalance(), $difference, 2));
-            $tx = new WalletTransaction();
-            $tx->setType(WalletTransaction::TYPE_CREDIT);
+        if ($ticketAmountDelta > 0) {
+            $wallet->setBlockedBalance(bcadd($wallet->getBlockedBalance(), $ledgerAmount, 2));
+            $type = WalletTransaction::TYPE_CREDIT;
         } else {
-            $debit = bcsub('0.00', $difference, 2);
-            if (bccomp($wallet->getBlockedBalance(), $debit, 2) < 0) {
+            if (bccomp($wallet->getBlockedBalance(), $ledgerAmount, 2) < 0) {
                 throw new \RuntimeException('Solde bloqué insuffisant pour le remboursement de la différence de report.');
             }
-            $wallet->setBlockedBalance(bcsub($wallet->getBlockedBalance(), $debit, 2));
-            $tx = new WalletTransaction();
-            $tx->setType(WalletTransaction::TYPE_DEBIT);
+            $wallet->setBlockedBalance(bcsub($wallet->getBlockedBalance(), $ledgerAmount, 2));
+            $type = WalletTransaction::TYPE_DEBIT;
         }
 
         $wallet->touch();
-        $ledgerAmount = bccomp($difference, '0.00', 2) < 0 ? bcsub('0.00', $difference, 2) : $difference;
+        $tx = new WalletTransaction();
         $tx->setWallet($wallet)
+            ->setType($type)
             ->setSource(WalletTransaction::SOURCE_RESCHEDULE_ADJUSTMENT)
             ->setAmount($ledgerAmount)
             ->setReservation($reservation)
-            ->setDescription(sprintf('Ajustement financier report réservation #%d (%s)', $reservation->getId(), bccomp($difference, '0.00', 2) > 0 ? 'supplément' : 'remboursement différence'));
+            ->setPricingSnapshot($snapshot)
+            ->setDescription(sprintf(
+                'Ajustement billet report réservation #%d (%s)',
+                $reservation->getId(),
+                $ticketAmountDelta > 0 ? 'supplément' : 'remboursement différence',
+            ));
+        $tx->setSnapshotIdempotencyScope($snapshot);
         $this->snapshotTransaction($tx, $wallet);
         $this->em->persist($wallet);
         $this->em->persist($tx);
@@ -726,10 +708,10 @@ class WalletService
             return null;
         }
 
+        $reservation->assertPricingSnapshotInvariant();
         $existing = $this->em->getRepository(WalletTransaction::class)->findOneBy([
-            'reservation' => $reservation,
+            'ticket' => $ticket,
             'source' => WalletTransaction::SOURCE_TICKET_NO_SHOW,
-            'description' => sprintf('No-show billet #%d', $ticket->getId()),
         ]);
         if ($existing) {
             return $existing;
@@ -744,8 +726,11 @@ class WalletService
             return null;
         }
 
-        $this->ensureTicketSettlementAmounts($reservation, $creditTx->getAmount());
-        $ticketNetAmount = $ticket->getSettlementAmount() ?? '0.00';
+        $ticketAmount = $ticket->getTicketAmount();
+        if ($ticketAmount === null) {
+            throw new \RuntimeException('Le snapshot du montant billet est absent.');
+        }
+        $ticketNetAmount = $this->money((string) $ticketAmount);
 
         $wallet = $this->getOrCreateWallet($agency);
         $wallet = $this->em->getRepository(Wallet::class)->find($wallet->getId(), LockMode::PESSIMISTIC_WRITE) ?? $wallet;
@@ -766,6 +751,8 @@ class WalletService
         $agencyTx->setAmount($ticketNetAmount);
         $this->snapshotTransaction($agencyTx, $wallet);
         $agencyTx->setReservation($reservation);
+        $agencyTx->setPricingSnapshot($reservation->getCurrentPriceSnapshot());
+        $agencyTx->setTicketIdempotencyScope($ticket);
         $agencyTx->setDescription(sprintf('No-show billet #%d', $ticket->getId()));
         $this->em->persist($agencyTx);
         $this->em->persist($wallet);
@@ -783,6 +770,9 @@ class WalletService
         $platformTx->setAmount($ticketNetAmount);
         $this->snapshotTransaction($platformTx, $platformWallet);
         $platformTx->setReservation($reservation);
+        $platformTx->setPricingSnapshot($reservation->getCurrentPriceSnapshot());
+        $platformTx->setTicket($ticket);
+        $platformTx->setTicketIdempotencyScope($ticket);
         $platformTx->setDescription(sprintf('Revenu no-show billet #%d', $ticket->getId()));
         $this->em->persist($platformTx);
         $this->em->persist($platformWallet);
@@ -792,7 +782,17 @@ class WalletService
 
     public function reserveForWithdrawal(WithdrawalRequest $withdrawal): WalletTransaction
     {
+        $existing = $this->em->getRepository(WalletTransaction::class)->findOneBy([
+            'source' => WalletTransaction::SOURCE_WITHDRAWAL_HOLD,
+            'withdrawalRequest' => $withdrawal,
+        ]);
+        if ($existing) {
+            return $existing;
+        }
         $agency = $withdrawal->getAgency();
+        if (!$agency) {
+            throw new \RuntimeException('Agence introuvable pour la demande de retrait.');
+        }
         $wallet = $this->getOrCreateWallet($agency);
         $wallet = $this->em->getRepository(Wallet::class)->find($wallet->getId(), LockMode::PESSIMISTIC_WRITE) ?? $wallet;
         $amount = $this->money($withdrawal->getAmount());
@@ -816,6 +816,7 @@ class WalletService
         $tx->setAmount($amount);
         $this->snapshotTransaction($tx, $wallet);
         $tx->setWithdrawalRequest($withdrawal);
+        $tx->setWithdrawalIdempotencyScope($withdrawal);
         $tx->setDescription('Fonds réservés pour une demande de retrait');
 
         $this->em->persist($wallet);
@@ -829,7 +830,17 @@ class WalletService
      */
     public function completeWithdrawal(WithdrawalRequest $withdrawal): WalletTransaction
     {
+        $existing = $this->em->getRepository(WalletTransaction::class)->findOneBy([
+            'source' => WalletTransaction::SOURCE_WITHDRAWAL_COMPLETED,
+            'withdrawalRequest' => $withdrawal,
+        ]);
+        if ($existing) {
+            return $existing;
+        }
         $agency = $withdrawal->getAgency();
+        if (!$agency) {
+            throw new \RuntimeException('Agence introuvable pour la demande de retrait.');
+        }
         $wallet = $this->getOrCreateWallet($agency);
         $wallet = $this->em->getRepository(Wallet::class)->find($wallet->getId(), LockMode::PESSIMISTIC_WRITE) ?? $wallet;
         $amount = $this->money($withdrawal->getAmount());
@@ -853,6 +864,7 @@ class WalletService
         $tx->setAmount($amount);
         $this->snapshotTransaction($tx, $wallet);
         $tx->setWithdrawalRequest($withdrawal);
+        $tx->setWithdrawalIdempotencyScope($withdrawal);
         $tx->setDescription('Retrait approuvé et versé à l\'agence');
 
         $this->em->persist($wallet);
@@ -866,7 +878,17 @@ class WalletService
      */
     public function releaseWithdrawal(WithdrawalRequest $withdrawal): WalletTransaction
     {
+        $existing = $this->em->getRepository(WalletTransaction::class)->findOneBy([
+            'source' => WalletTransaction::SOURCE_WITHDRAWAL_RELEASED,
+            'withdrawalRequest' => $withdrawal,
+        ]);
+        if ($existing) {
+            return $existing;
+        }
         $agency = $withdrawal->getAgency();
+        if (!$agency) {
+            throw new \RuntimeException('Agence introuvable pour la demande de retrait.');
+        }
         $wallet = $this->getOrCreateWallet($agency);
         $wallet = $this->em->getRepository(Wallet::class)->find($wallet->getId(), LockMode::PESSIMISTIC_WRITE) ?? $wallet;
         $amount = $this->money($withdrawal->getAmount());
@@ -890,6 +912,7 @@ class WalletService
         $tx->setAmount($amount);
         $this->snapshotTransaction($tx, $wallet);
         $tx->setWithdrawalRequest($withdrawal);
+        $tx->setWithdrawalIdempotencyScope($withdrawal);
         $tx->setDescription('Demande de retrait rejetée — fonds libérés');
 
         $this->em->persist($wallet);

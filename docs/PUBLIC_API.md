@@ -20,7 +20,7 @@ n'acceptent que GET/POST (et OPTIONS pour le preflight) et les headers
 | `POST /api/public/enrollment/{applicationId}/documents` | Form-data multipart de fichiers et métadonnées associées; réponse de succès inclut `applicationId`, `documentsCount` et les métadonnées des fichiers; candidature absente: 404, non-PENDING: 400. | Aucune limite applicative dédiée constatée. | Pas de politique explicite; réponse de mutation non destinée au cache partagé. |
 | `GET /api/public/enrollment/document-types` | Réponse `{success, data: [{value, label, required}], requiredTypes}`. | Aucune limite applicative dédiée constatée. | Aucun en-tête de cache explicite constaté. |
 | `GET /api/public/enrollment/requirements` | Réponse `{success, data: {title, description, requirements, process, contact}}`. Le contenu est actuellement défini dans le contrôleur. | Aucune limite applicative dédiée constatée. | Aucun en-tête de cache explicite constaté. |
-| `GET /api/public/payment-config` | Réponse `{success:true, data:{platformFee, momoOperators:[{id, name, collectionFeeRate}]}}`. Lecture publique seule de la configuration destinée au calcul côté client. | Aucune limite applicative dédiée constatée. | `Cache-Control: public, max-age=60`. |
+| `GET /api/public/payment-config` | Réponse `{success:true, data:{serviceFee, gatewayRateBps, momoOperators:[{id, name}]}}`. Ces valeurs alimentent le calcul client XAF entier; les montants ne sont pas recalculés côté client lors du paiement. Paramètres manquants/invalides: erreur explicite. | Aucune limite applicative dédiée constatée. | `Cache-Control: public, max-age=60`. |
 
 ## Autres routes `PUBLIC_ACCESS`
 

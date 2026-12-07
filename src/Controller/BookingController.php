@@ -7,6 +7,8 @@ use App\Entity\Notification;
 use App\Entity\PaymentLog;
 use App\Entity\RefundRequest;
 use App\Entity\Reservation;
+use App\Dto\Partner\AgencyReservationDto;
+use App\Entity\ReservationPriceSnapshot;
 use App\Entity\ReservationReschedule;
 use App\Entity\Ticket;
 use App\Entity\Trip;
@@ -18,6 +20,9 @@ use App\Service\AuditLogger;
 use App\Service\NotificationBroadcastService;
 use App\Service\WalletService;
 use App\Service\RescheduleQuoteService;
+use App\Service\RescheduleService;
+use App\Service\PricingService;
+use App\Service\PricingSettingsService;
 use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
@@ -54,6 +59,9 @@ class BookingController extends AbstractController
         private AuditLogger $auditLogger,
         private RescheduleQuoteService $rescheduleQuoteService,
         private AdminNotificationService $adminNotificationService, // 👈 AJOUTER CETTE LIGNE
+        private PricingService $pricingService,
+        private PricingSettingsService $pricingSettings,
+        private RescheduleService $rescheduleService,
         #[Autowire('%env(int:PAYMENT_RESERVATION_TTL_MINUTES)%')] private int $paymentReservationTtlMinutes,
     ) {}
 
@@ -198,26 +206,30 @@ class BookingController extends AbstractController
 
             $allowedMethods = array_column($this->momoFeeService->listOperators(true), 'id');
             $paymentMethod = $data['paymentMethod'] ?? null;
+            if (!is_string($paymentMethod) || !in_array($paymentMethod, $allowedMethods, true)) {
+                $connection->rollBack();
+                return new JsonResponse(['error' => 'Méthode de paiement invalide.'], 400);
+            }
 
-            // --- Prix recalculé côté serveur : aucune valeur financière fournie
-            // par le client n'est utilisée. Tous les calculs restent en BCMath. ---
-            $pricePerSeat = (string) $trip->getPrice();
-            $computedSubtotal = bcmul($pricePerSeat, (string) $seatsRequested, 2);
-            $platformFee = $this->walletService->getPlatformFee();
-            $baseAmount = bcadd($computedSubtotal, $platformFee, 2);
-
-            // Le taux dépend de l'opérateur choisi par le client (voir plus bas,
-            // $paymentMethod est déjà déterminé APRÈS ce bloc dans le code actuel :
-            // il faut donc valider $paymentMethod AVANT de calculer le frais momo,
-            // pas après comme aujourd'hui).
-            $momoFee = $this->momoFeeService->collectionFee($paymentMethod, $baseAmount);
-            $computedTotal = bcadd($baseAmount, $momoFee, 2);
-            $netSettlement = $computedSubtotal;
+            $ticketPrice = $this->pricingService->parseXafAmount($trip->getPrice());
+            $serviceFeePerPassenger = $this->pricingSettings->getServiceFee();
+            $pricing = $this->pricingService->calculate(
+                ticketPrice: $ticketPrice,
+                passengerCount: $seatsRequested,
+                serviceFeePerPassenger: $serviceFeePerPassenger,
+                gatewayRateBps: $this->pricingSettings->getGatewayRateBps(),
+            );
 
             $reservation = new Reservation();
             $reservation->setUser($user);
             $reservation->setTrip($trip);
-            $reservation->setTotalAmount($computedTotal);
+            $reservation->setPricingSnapshot(
+                ticketAmount: $pricing->ticketAmount,
+                serviceFeeAmount: $pricing->serviceFeeAmount,
+                gatewayFeeAmount: $pricing->gatewayFeeAmount,
+                totalAmount: $pricing->totalAmount,
+                gatewayRateBps: $pricing->gatewayRateBps,
+            );
             $reservation->setBoardingPoint($boardingPoint !== '' ? $boardingPoint : null);
             $reservation->setDeboardingPoint($deboardingPoint !== '' ? $deboardingPoint : null);
 
@@ -225,10 +237,6 @@ class BookingController extends AbstractController
             $reservation->setPaymentPhone($paymentPhone ?: '');
 
 
-            if (!in_array($paymentMethod, $allowedMethods, true)) {
-                $connection->rollBack();
-                return new JsonResponse(['error' => 'Méthode de paiement invalide.'], 400);
-            }
             $reservation->setPaymentMethod($paymentMethod);
             $reservation->setTransactionReference(uniqid('txn_', true));
             // Une réservation impayée réserve temporairement les sièges.
@@ -239,6 +247,22 @@ class BookingController extends AbstractController
             $reservation->setPaymentExpiresAt((new \DateTime())->modify(sprintf('+%d minutes', max(1, $this->paymentReservationTtlMinutes)))
             );
 
+            $this->em->persist($reservation);
+            $this->em->flush();
+            $priceSnapshot = new ReservationPriceSnapshot(
+                reservation: $reservation,
+                trip: $trip,
+                version: 1,
+                reason: 'booking',
+                ticketAmount: $pricing->ticketAmount,
+                serviceFeeAmount: $pricing->serviceFeeAmount,
+                gatewayFeeAmount: $pricing->gatewayFeeAmount,
+                totalPaid: $pricing->totalAmount,
+                gatewayRateBps: $pricing->gatewayRateBps,
+                pricingVersion: PricingService::PRICING_VERSION,
+            );
+            $this->em->persist($priceSnapshot);
+            $reservation->assignPriceSnapshot($priceSnapshot);
             $this->em->persist($reservation);
 
             $createdTickets = [];
@@ -251,14 +275,8 @@ class BookingController extends AbstractController
 
                 $ticket->setSeatNumber($seatNumbers[$index]);
 
-                // Le règlement agence est déterminé dès la création du billet.
-                // Cela évite toute nouvelle division lors du paiement/embarquement.
-                $ticketCount = count($passengers);
-                $baseSettlement = bcdiv($netSettlement, (string) $ticketCount, 2);
-                $settlement = ($index === $ticketCount - 1)
-                    ? bcsub($netSettlement, bcmul($baseSettlement, (string) max(0, $ticketCount - 1), 2), 2)
-                    : $baseSettlement;
-                $ticket->setSettlementAmount($settlement);
+                $ticket->setTicketAmount($ticketPrice);
+                $ticket->setServiceFeeAmount($serviceFeePerPassenger);
 
                 try {
                     $token = bin2hex(random_bytes(16));
@@ -628,6 +646,10 @@ class BookingController extends AbstractController
                 ->setOldTotal($quote['oldTotal'])
                 ->setNewTotal($quote['newTotal'])
                 ->setDifference($quote['difference'])
+                ->setTicketAmountDelta($quote['ticketAmountDelta'])
+                ->setAdjustmentPaymentAmount($quote['adjustmentPaymentAmount'])
+                ->setGatewayFeeDelta($quote['gatewayFeeDelta'])
+                ->setRefundAmount($quote['refundAmount'])
                 ->setDirection($quote['direction'])
                 ->setRequestedSeats($quote['seatNumbers'])
                 ->setQuoteExpiresAt(new \DateTimeImmutable('+10 minutes'));
@@ -639,12 +661,12 @@ class BookingController extends AbstractController
                 $intent = new \App\Entity\PaymentIntent();
                 $intent->setUser($user)->setReservation($reservation)->setReschedule($adjustment)
                     ->setPurpose(\App\Entity\PaymentIntent::PURPOSE_RESCHEDULE)
-                    ->setAmount($quote['difference'])
+                    ->setAmount($quote['adjustmentPaymentAmount'] . '.00')
                     ->setOperator($reservation->getPaymentMethod() ?? 'MTN_MOMO');
                 $this->em->persist($intent);
                 $this->em->flush();
                 $connection->commit();
-                return new JsonResponse(['success' => true, 'status' => 'PAYMENT_REQUIRED', 'transactionId' => $intent->getReference(), 'amount' => $quote['difference'], 'rescheduleId' => $adjustment->getId()], 201);
+                return new JsonResponse(['success' => true, 'status' => 'PAYMENT_REQUIRED', 'transactionId' => $intent->getReference(), 'amount' => $quote['adjustmentPaymentAmount'], 'rescheduleId' => $adjustment->getId()], 201);
             }
 
             if ($quote['direction'] === 'REFUND') {
@@ -656,7 +678,7 @@ class BookingController extends AbstractController
                 // DIFFERENCE only. It is explicitly linked to the reschedule
                 // so AdminRefundController cannot accidentally refund the
                 // complete original reservation amount.
-                $refundAmount = bcsub('0.00', $quote['difference'], 2);
+                $refundAmount = $quote['refundAmount'] . '.00';
                 $refundRequest = new RefundRequest();
                 $refundRequest->setAgency($quote['fromTrip']->getAgency());
                 $refundRequest->setReservation($reservation);
@@ -703,185 +725,54 @@ class BookingController extends AbstractController
             return new JsonResponse(['error' => 'Réservation introuvable.'], 404);
         }
 
-        if ($reservation->getPaymentStatus() !== 'paye') {
-            return new JsonResponse(['error' => 'Seule une réservation payée peut être reportée.'], 422);
-        }
-        if ($reservation->getRescheduleCount() >= 1) {
-            return new JsonResponse(['error' => 'Cette réservation a déjà été reportée une fois.'], 409);
-        }
-
-        $fromTrip = $reservation->getTrip();
-        $fromDeparture = $fromTrip?->getDepartureTime();
-        if (!$fromTrip || !$fromDeparture) {
-            return new JsonResponse(['error' => 'Voyage actuel invalide.'], 422);
-        }
-
-        $hoursRemaining = ($fromDeparture->getTimestamp() - time()) / 3600;
-        if ($hoursRemaining < self::CANCELLATION_MIN_HOURS_BEFORE_DEPARTURE) {
-            return new JsonResponse([
-                'error' => 'Le report doit être demandé au moins 24h avant le départ.',
-                'hoursRemaining' => max(0, round($hoursRemaining, 1)),
-            ], 422);
-        }
-
         $data = json_decode($request->getContent(), true) ?? [];
-        $newTripId = (int) ($data['trip_id'] ?? 0);
-        $requestedSeats = $data['seatNumbers'] ?? $data['seat_numbers'] ?? null;
-        if ($requestedSeats !== null && !is_array($requestedSeats)) {
-            return new JsonResponse(['error' => 'seatNumbers doit être un tableau.'], 422);
-        }
-        if ($requestedSeats !== null) {
-            $requestedSeats = array_values(array_unique(array_map('intval', $requestedSeats)));
-            if (count($requestedSeats) === 0) {
-                return new JsonResponse(['error' => 'La liste des sièges demandés ne peut pas être vide.'], 422);
-            }
-        }
-        if ($newTripId <= 0 || $newTripId === $fromTrip->getId()) {
-            return new JsonResponse(['error' => 'Veuillez sélectionner un nouveau voyage.'], 422);
-        }
-
         $connection = $this->em->getConnection();
         $connection->beginTransaction();
-
         try {
-            /** @var Reservation|null $lockedReservation */
-            $lockedReservation = $this->em->getRepository(Reservation::class)->find($reservation->getId(), LockMode::PESSIMISTIC_WRITE);
-            if (!$lockedReservation) {
+            $reservation = $this->em->getRepository(Reservation::class)->find($id, LockMode::PESSIMISTIC_WRITE);
+            if (!$reservation || $reservation->getUser()?->getId() !== $user->getId()) {
                 throw new \RuntimeException('Réservation introuvable.');
             }
-            if ($lockedReservation->getRescheduleCount() >= 1) {
-                throw new \RuntimeException('Cette réservation a déjà été reportée une fois.');
-            }
-            /** @var Trip|null $lockedFromTrip */
-            $lockedFromTrip = $this->em->getRepository(Trip::class)->find($fromTrip->getId(), LockMode::PESSIMISTIC_WRITE);
-            /** @var Trip|null $newTrip */
-            $newTrip = $this->em->getRepository(Trip::class)->find($newTripId, LockMode::PESSIMISTIC_WRITE);
-
-            if (!$newTrip || $newTrip->getStatus() !== 'planifie') {
-                throw new \RuntimeException('Le nouveau voyage n’est plus disponible.');
-            }
-            if ($newTrip->getAgency()?->getStatus() !== 'active') {
-                throw new \RuntimeException('L’agence du nouveau voyage n’est pas active.');
-            }
-            if (!$newTrip->getDepartureTime() || $newTrip->getDepartureTime()->getTimestamp() <= time() || $newTrip->getDepartureTime()->getTimestamp() < time() + (24 * 3600)) {
-                throw new \RuntimeException('Le nouveau voyage doit également être prévu au moins 24h avant son départ.');
-            }
-            if ($newTrip->getAgency()?->getId() !== $fromTrip->getAgency()?->getId()) {
-                throw new \RuntimeException('Le report doit rester auprès de la même agence.');
-            }
-            if (bccomp((string) $newTrip->getPrice(), (string) $fromTrip->getPrice(), 2) !== 0) {
-                throw new \RuntimeException('Le tarif du nouveau voyage est différent. Le report automatique est impossible.');
-            }
-
-            $allTickets = $this->em->getRepository(Ticket::class)->findBy(['reservation' => $reservation]);
-            $tickets = array_values(array_filter(
-                $allTickets,
-                static fn(Ticket $ticket) => in_array($ticket->getStatus(), ['en_attente', 'embarque'], true)
-            ));
-            $ticketCount = count($tickets);
-            if ($ticketCount < 1) {
-                throw new \RuntimeException('Cette réservation ne contient plus de billet actif à reporter.');
-            }
-            if ($requestedSeats !== null && count($requestedSeats) !== $ticketCount) {
-                throw new \RuntimeException(sprintf('Vous devez sélectionner exactement %d siège(s).', $ticketCount));
-            }
-
-            $capacity = $newTrip->getBus()?->getCapacity() ?? 0;
-
-            // seatsReserved est un cache. Pour le report, la vérité métier est
-            // la liste des billets encore actifs du voyage cible.
-            $occupied = $this->em->getRepository(Ticket::class)
-                ->createQueryBuilder('t')
-                ->join('t.reservation', 'r')
-                ->andWhere('r.trip = :trip')
-                ->andWhere('r.paymentStatus IN (:statuses)')
-                ->andWhere('t.status IN (:ticketStatuses)')
-                ->setParameter('trip', $newTrip)
-                ->setParameter('statuses', ['en_attente', 'paye'])
-                ->setParameter('ticketStatuses', ['en_attente', 'embarque'])
-                ->getQuery()->getResult();
-            $occupiedSeats = [];
-            foreach ($occupied as $occupiedTicket) {
-                if ($occupiedTicket->getSeatNumber() !== null) {
-                    $occupiedSeats[(int) $occupiedTicket->getSeatNumber()] = true;
-                }
-            }
-            if ($capacity < 1 || (count($occupiedSeats) + $ticketCount) > $capacity) {
-                throw new \RuntimeException('Le nouveau voyage ne dispose pas de suffisamment de places.');
-            }
-
-            // Allocation : le client peut demander des sièges précis ; sinon le
-            // moteur attribue les premiers sièges disponibles.
-            if ($requestedSeats !== null) {
-                foreach ($requestedSeats as $seat) {
-                    if ($seat < 1 || $seat > $capacity) {
-                        throw new \RuntimeException(sprintf('Le siège %d n’existe pas sur ce véhicule.', $seat));
-                    }
-                    if (isset($occupiedSeats[$seat])) {
-                        throw new \RuntimeException(sprintf('Le siège %d vient déjà d’être pris.', $seat));
-                    }
-                }
-                $freeSeats = $requestedSeats;
-            } else {
-                $freeSeats = [];
-                for ($seat = 1; $seat <= $capacity && count($freeSeats) < $ticketCount; ++$seat) {
-                    if (!isset($occupiedSeats[$seat])) {
-                        $freeSeats[] = $seat;
-                    }
-                }
-            }
-            if (count($freeSeats) !== $ticketCount || count(array_unique($freeSeats)) !== $ticketCount) {
-                throw new \RuntimeException('Impossible d’attribuer les places du nouveau voyage.');
-            }
-
-            foreach ($tickets as $index => $ticket) {
-                $ticket->setSeatNumber($freeSeats[$index]);
-                $this->em->persist($ticket);
-            }
-
-            if ($lockedFromTrip) {
-                // Recalcule le cache source après avoir déplacé les billets,
-                // au lieu de faire confiance à son ancienne valeur.
-                $remainingSource = $this->em->getRepository(Ticket::class)
-                    ->createQueryBuilder('t')
-                    ->select('COUNT(t.id)')
-                    ->join('t.reservation', 'r')
-                    ->andWhere('r.trip = :trip')
-                    ->andWhere('r.id != :reservation')
-                    ->andWhere('r.paymentStatus IN (:statuses)')
-                    ->andWhere('t.status IN (:ticketStatuses)')
-                    ->setParameter('trip', $lockedFromTrip)
-                    ->setParameter('reservation', $reservation->getId())
-                    ->setParameter('statuses', ['en_attente', 'paye'])
-                    ->setParameter('ticketStatuses', ['en_attente', 'embarque'])
-                    ->getQuery()->getSingleScalarResult();
-                $lockedFromTrip->setSeatsReserved((int) $remainingSource);
-                $this->em->persist($lockedFromTrip);
-            }
-            $newTrip->setSeatsReserved(count($occupiedSeats) + $ticketCount);
-            $this->em->persist($newTrip);
-
-            $history = (new ReservationReschedule())
-                ->setReservation($reservation)
-                ->setFromTrip($fromTrip)
-                ->setToTrip($newTrip);
-
-            $reservation->setTrip($newTrip)
-                ->incrementRescheduleCount()
-                ->setLastRescheduledAt(new \DateTime());
-            $this->em->persist($history);
-            $this->em->persist($reservation);
-            $this->em->flush();
-            $this->auditLogger->record(
-                'BOOKING_RESCHEDULED',
-                'Reservation',
-                (string) $reservation->getId(),
-                ['tripId' => $fromTrip->getId(), 'rescheduleCount' => $reservation->getRescheduleCount() - 1],
-                ['tripId' => $newTrip->getId(), 'rescheduleCount' => $reservation->getRescheduleCount()],
-                ['source' => 'booking.reschedule', 'fromTripId' => $fromTrip->getId(), 'toTripId' => $newTrip->getId()]
+            $quote = $this->rescheduleQuoteService->quote(
+                $reservation,
+                (int) ($data['trip_id'] ?? 0),
+                $data['seatNumbers'] ?? $data['seat_numbers'] ?? null,
             );
-            $this->em->flush();
+            if ($quote['direction'] !== 'NONE') {
+                throw new \RuntimeException('Un ajustement de paiement ou de remboursement est requis avant de finaliser le report.');
+            }
 
+            $adjustment = $this->em->getRepository(ReservationReschedule::class)->findOneBy([
+                'reservation' => $reservation,
+                'status' => ReservationReschedule::STATUS_READY,
+            ]);
+            if ($adjustment && (
+                $adjustment->getToTrip()?->getId() !== $quote['newTrip']->getId()
+                || $adjustment->getRequestedSeats() !== $quote['seatNumbers']
+            )) {
+                throw new \RuntimeException('Un autre report est déjà en attente de finalisation.');
+            }
+            if (!$adjustment) {
+                $adjustment = (new ReservationReschedule())
+                    ->setReservation($reservation)
+                    ->setFromTrip($quote['fromTrip'])
+                    ->setToTrip($quote['newTrip'])
+                    ->setOldTotal($quote['oldTotal'])
+                    ->setNewTotal($quote['newTotal'])
+                    ->setDifference($quote['difference'])
+                    ->setTicketAmountDelta(0)
+                    ->setAdjustmentPaymentAmount(0)
+                    ->setGatewayFeeDelta(0)
+                    ->setRefundAmount(0)
+                    ->setDirection('NONE')
+                    ->setStatus(ReservationReschedule::STATUS_READY)
+                    ->setRequestedSeats($quote['seatNumbers']);
+                $this->em->persist($adjustment);
+                $this->em->flush();
+            }
+            $this->rescheduleService->finalize($adjustment);
+
+            $newTrip = $quote['newTrip'];
             $notification = new Notification();
             $notification->setRecipientType('user')
                 ->setRecipientId($user->getId())
@@ -889,22 +780,19 @@ class BookingController extends AbstractController
                 ->setContent(sprintf(
                     'Votre réservation #%d a été reportée vers le voyage du %s.',
                     $reservation->getId(),
-                    $newTrip->getDepartureTime()?->format('d/m/Y à H:i') ?? ''
+                    $newTrip->getDepartureTime()?->format('d/m/Y à H:i') ?? '',
                 ))
                 ->setCategory('BOOKING')
                 ->setPayload([
                     'reservationId' => $reservation->getId(),
-                    'fromTripId' => $fromTrip->getId(),
+                    'fromTripId' => $quote['fromTrip']->getId(),
                     'toTripId' => $newTrip->getId(),
-                    'seats' => $freeSeats,
+                    'seats' => $quote['seatNumbers'],
                 ]);
             $this->em->persist($notification);
             $this->em->flush();
-
             $connection->commit();
-
             $this->notificationBroadcaster->broadcast($notification);
-
             return new JsonResponse([
                 'success' => true,
                 'message' => 'Votre voyage a été reporté avec succès.',
@@ -913,7 +801,9 @@ class BookingController extends AbstractController
                 'rescheduleCount' => $reservation->getRescheduleCount(),
             ]);
         } catch (\Throwable $e) {
-            $connection->rollBack();
+            if ($connection->isTransactionActive()) {
+                $connection->rollBack();
+            }
             return new JsonResponse(['error' => $e->getMessage()], 422);
         }
     }
@@ -1046,10 +936,11 @@ class BookingController extends AbstractController
             $refundAmount = null;
 
             if ($wasPaid) {
-                $refundAmount = bcsub((string) $reservation->getTotalAmount(), number_format(WalletService::PLATFORM_FEE, 2, '.', ''), 2);
-                if (bccomp($refundAmount, '0.00', 2) < 0) {
-                    $refundAmount = '0.00';
+                $ticketAmount = $reservation->getTicketAmount();
+                if ($ticketAmount === null) {
+                    throw new \RuntimeException('Le snapshot ticket_amount est requis pour créer ce remboursement.');
                 }
+                $refundAmount = $ticketAmount . '.00';
                 $refundLog = new PaymentLog();
                 $refundLog->setReservation($reservation);
                 $refundLog->setOperator($reservation->getPaymentMethod() ?? 'N/A');
@@ -1207,47 +1098,8 @@ class BookingController extends AbstractController
      */
     private function mapReservationForAgency(Reservation $reservation): array
     {
-        $trip = $reservation->getTrip();
         $tickets = $this->em->getRepository(Ticket::class)->findBy(['reservation' => $reservation]);
-        $seatNumbers = array_map(fn($t) => (string) $t->getSeatNumber(), $tickets);
-        $passengerName = $tickets[0]?->getPassengerName() ?? '';
-        $passengerPhone = $tickets[0]?->getPassengerPhone() ?? $reservation->getPaymentPhone();
-
-        $statusLabels = [
-            'paye' => 'Confirmé',
-            'en_attente' => 'En attente',
-            'echoue' => 'Annulé',
-            'annule' => 'Annulé',
-            'rembourse' => 'Remboursé',
-        ];
-
-        return [
-            'id' => $reservation->getId(),
-            'reference' => 'RES-' . $reservation->getId(),
-            'passengerName' => $passengerName,
-            'passengerPhone' => $passengerPhone,
-            'passengerEmail' => $reservation->getUser()?->getEmail() ?? '',
-            'seatNumber' => implode(', ', $seatNumbers),
-            'totalPrice' => (float) $reservation->getTotalAmount(),
-            'status' => $statusLabels[$reservation->getPaymentStatus()] ?? 'En attente',
-            'boardingPoint' => $reservation->getBoardingPoint(),
-            'deboardingPoint' => $reservation->getDeboardingPoint(),
-            'trip' => $trip ? [
-                'id' => $trip->getId(),
-                'departureCity' => $trip->getDepartureCity(),
-                'arrivalCity' => $trip->getArrivalCity(),
-                'departureDate' => $trip->getDepartureTime()?->format('Y-m-d'),
-                'departureTime' => $trip->getDepartureTime()?->format('c'),
-            ] : null,
-            'tickets' => array_map(fn($t) => [
-                'id' => $t->getId(),
-                'seatNumber' => $t->getSeatNumber(),
-                'passengerName' => $t->getPassengerName(),
-                'passengerPhone' => $t->getPassengerPhone(),
-                'status' => $t->getStatus(),
-            ], $tickets),
-            'createdAt' => $reservation->getCreatedAt()?->format('c'),
-        ];
+        return AgencyReservationDto::fromReservation($reservation, $tickets)->toArray();
     }
 
     private function mapReservation(Reservation $reservation): array

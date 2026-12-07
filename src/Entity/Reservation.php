@@ -66,29 +66,37 @@ class Reservation
     #[Groups(['reservation:read', 'reservation:write'])]
     private ?Trip $trip = null;
 
-    #[ORM\Column(name: 'total_amount', type: Types::DECIMAL, precision: 10, scale: 2)]
-    #[Assert\NotBlank(message: "Le montant de la transaction est obligatoire.")]
-    #[Groups(['reservation:read', 'reservation:write'])]
-    private ?string $totalAmount = null;
+    #[ORM\Column(name: 'total_amount_legacy', type: Types::DECIMAL, precision: 10, scale: 2, nullable: true)]
+    private ?string $legacyTotalAmount = null;
 
-    /**
-     * Frais momo d'ENCAISSEMENT (commission opérateur MTN/Airtel) inclus
-     * dans totalAmount et facturé au client, figé au moment de la
-     * réservation avec le taux alors en vigueur (SystemSetting::data
-     * ['momoOperators'][*]['collectionFeeRate']).
-     *
-     * Figé ici (plutôt que recalculé à chaque lecture) pour que le montant
-     * net crédité à l'agence (WalletService::creditForReservationPayment)
-     * et le montant remboursé en cas d'annulation restent basés sur le taux
-     * qui était réellement en vigueur au moment du paiement, même si
-     * l'admin modifie le taux de l'opérateur entre-temps.
-     *
-     * Nullable : les réservations créées avant ce correctif n'ont pas cette
-     * valeur ; le code appelant doit traiter null comme 0.00 (voir
-     * WalletService::creditForReservationPayment).
-     */
-    #[ORM\Column(name: 'momo_fee_amount', type: Types::DECIMAL, precision: 10, scale: 2, nullable: true)]
+    #[ORM\Column(name: 'ticket_amount', type: Types::INTEGER, nullable: true)]
+    private ?int $ticketAmount = null;
+
+    #[ORM\Column(name: 'service_fee_amount', type: Types::INTEGER, nullable: true)]
+    private ?int $serviceFeeAmount = null;
+
+    #[ORM\Column(name: 'gateway_fee_amount', type: Types::INTEGER, nullable: true)]
+    private ?int $gatewayFeeAmount = null;
+
+    #[ORM\Column(name: 'total_amount', type: Types::INTEGER, nullable: true)]
     #[Groups(['reservation:read'])]
+    private ?int $totalAmount = null;
+
+    #[ORM\Column(name: 'gateway_rate_bps', type: Types::INTEGER, nullable: true)]
+    private ?int $gatewayRateBps = null;
+
+    #[ORM\Column(name: 'pricing_version', length: 32, nullable: true)]
+    private ?string $pricingVersion = null;
+
+    #[ORM\Column(length: 3, options: ['default' => 'XAF'])]
+    private string $currency = 'XAF';
+
+    #[ORM\ManyToOne(targetEntity: ReservationPriceSnapshot::class)]
+    #[ORM\JoinColumn(name: 'current_price_snapshot_id', referencedColumnName: 'id', nullable: true, onDelete: 'RESTRICT')]
+    private ?ReservationPriceSnapshot $currentPriceSnapshot = null;
+
+    /** @deprecated Legacy decimal field; new reservations use gateway_fee_amount. */
+    #[ORM\Column(name: 'momo_fee_amount', type: Types::DECIMAL, precision: 10, scale: 2, nullable: true)]
     private ?string $momoFeeAmount = null;
 
     #[ORM\Column(name: 'payment_phone', length: 20)]
@@ -188,15 +196,193 @@ class Reservation
         return $this;
     }
 
-    public function getTotalAmount(): ?string
+    public function getTotalAmount(): int|string|null
+    {
+        return $this->totalAmount ?? $this->legacyTotalAmount;
+    }
+
+    public function getTotalAmountXaf(): ?int
     {
         return $this->totalAmount;
     }
 
-    public function setTotalAmount(string $totalAmount): static
+    public function getTotalPaidXaf(): ?int
     {
-        $this->totalAmount = $totalAmount;
+        return $this->totalAmount;
+    }
+
+    public function getCurrentPriceSnapshot(): ?ReservationPriceSnapshot
+    {
+        return $this->currentPriceSnapshot;
+    }
+
+    public function assignPriceSnapshot(ReservationPriceSnapshot $snapshot): static
+    {
+        if ($snapshot->getReservation() !== $this) {
+            throw new \InvalidArgumentException('Le snapshot appartient à une autre réservation.');
+        }
+        $snapshot->assertAmounts();
+
+        if ($this->currentPriceSnapshot === null) {
+            if ($snapshot->getVersion() !== 1
+                || $this->ticketAmount !== $snapshot->getTicketAmount()
+                || $this->serviceFeeAmount !== $snapshot->getServiceFeeAmount()
+                || $this->gatewayFeeAmount !== $snapshot->getGatewayFeeAmount()
+                || $this->totalAmount !== $snapshot->getTotalPaid()) {
+                throw new \LogicException('Le premier snapshot doit correspondre aux montants de la réservation.');
+            }
+        } elseif (
+            $snapshot->getPreviousSnapshot() !== $this->currentPriceSnapshot
+            || $snapshot->getVersion() !== $this->currentPriceSnapshot->getVersion() + 1
+        ) {
+            throw new \LogicException('Le nouveau snapshot doit suivre la version courante.');
+        }
+
+        $this->currentPriceSnapshot = $snapshot;
+        $this->ticketAmount = $snapshot->getTicketAmount();
+        $this->serviceFeeAmount = $snapshot->getServiceFeeAmount();
+        $this->gatewayFeeAmount = $snapshot->getGatewayFeeAmount();
+        $this->totalAmount = $snapshot->getTotalPaid();
+        $this->gatewayRateBps = $snapshot->getGatewayRateBps();
+        $this->pricingVersion = $snapshot->getPricingVersion();
+        $this->currency = $snapshot->getCurrency();
+
         return $this;
+    }
+
+    public function getLegacyTotalAmount(): ?string
+    {
+        return $this->legacyTotalAmount;
+    }
+
+    public function setTotalAmount(int|string $totalAmount): static
+    {
+        $rawAmount = trim((string) $totalAmount);
+        if (!preg_match('/^(\d+)(?:\.0{1,2})?$/', $rawAmount, $matches)) {
+            throw new \InvalidArgumentException('Le total doit être un montant entier en XAF.');
+        }
+        $digits = ltrim($matches[1], '0');
+        $digits = $digits === '' ? '0' : $digits;
+        $max = (string) PHP_INT_MAX;
+        if (strlen($digits) > strlen($max) || (strlen($digits) === strlen($max) && strcmp($digits, $max) > 0)) {
+            throw new \OverflowException('Le total dépasse la capacité de stockage XAF.');
+        }
+        $amount = (int) $digits;
+        if ($this->totalAmount !== null && $this->totalAmount !== $amount) {
+            throw new \LogicException('Le total d’une réservation tarifée est immuable.');
+        }
+        $this->totalAmount = $amount;
+        return $this;
+    }
+
+    public function setPricingSnapshot(
+        int $ticketAmount,
+        int $serviceFeeAmount,
+        int $gatewayFeeAmount,
+        int $totalAmount,
+        int $gatewayRateBps,
+        string $pricingVersion = \App\Service\PricingService::PRICING_VERSION,
+        string $currency = 'XAF',
+    ): static {
+        if ($this->totalAmount !== null) {
+            $this->assertPricingSnapshotInvariant();
+            if (
+                $this->ticketAmount !== $ticketAmount
+                || $this->serviceFeeAmount !== $serviceFeeAmount
+                || $this->gatewayFeeAmount !== $gatewayFeeAmount
+                || $this->totalAmount !== $totalAmount
+                || $this->gatewayRateBps !== $gatewayRateBps
+                || $this->pricingVersion !== $pricingVersion
+                || $this->currency !== $currency
+            ) {
+                throw new \LogicException('Le snapshot de tarification d’une réservation est immuable.');
+            }
+
+            return $this;
+        }
+
+        if (
+            min($ticketAmount, $serviceFeeAmount, $gatewayFeeAmount, $gatewayRateBps) < 0
+            || $gatewayRateBps >= 10_000
+            || $currency !== 'XAF'
+            || $pricingVersion === ''
+            || $ticketAmount > PHP_INT_MAX - $serviceFeeAmount
+            || $ticketAmount + $serviceFeeAmount > PHP_INT_MAX - $gatewayFeeAmount
+        ) {
+            throw new \InvalidArgumentException('Le snapshot de tarification XAF est invalide.');
+        }
+        if ($totalAmount !== $ticketAmount + $serviceFeeAmount + $gatewayFeeAmount) {
+            throw new \InvalidArgumentException('Le total doit être égal au billet, aux frais de service et aux frais passerelle.');
+        }
+
+        $this->ticketAmount = $ticketAmount;
+        $this->serviceFeeAmount = $serviceFeeAmount;
+        $this->gatewayFeeAmount = $gatewayFeeAmount;
+        $this->totalAmount = $totalAmount;
+        $this->gatewayRateBps = $gatewayRateBps;
+        $this->pricingVersion = $pricingVersion;
+        $this->currency = $currency;
+
+        return $this;
+    }
+
+    public function assertPricingSnapshotInvariant(): void
+    {
+        if (
+            $this->ticketAmount === null
+            || $this->serviceFeeAmount === null
+            || $this->gatewayFeeAmount === null
+            || $this->totalAmount === null
+            || $this->gatewayRateBps === null
+            || $this->pricingVersion === null
+            || $this->currentPriceSnapshot === null
+            || $this->currency !== 'XAF'
+        ) {
+            throw new \LogicException('La réservation ne possède pas de snapshot de prix XAF complet.');
+        }
+        if ($this->totalAmount !== $this->ticketAmount + $this->serviceFeeAmount + $this->gatewayFeeAmount) {
+            throw new \LogicException('Invariant financier invalide : le total diffère de la somme des snapshots.');
+        }
+        $this->currentPriceSnapshot->assertAmounts();
+        if (
+            $this->currentPriceSnapshot->getReservation() !== $this
+            || $this->currentPriceSnapshot->getTicketAmount() !== $this->ticketAmount
+            || $this->currentPriceSnapshot->getServiceFeeAmount() !== $this->serviceFeeAmount
+            || $this->currentPriceSnapshot->getGatewayFeeAmount() !== $this->gatewayFeeAmount
+            || $this->currentPriceSnapshot->getTotalPaid() !== $this->totalAmount
+        ) {
+            throw new \LogicException('Le snapshot courant et les montants de la réservation divergent.');
+        }
+    }
+
+    public function getTicketAmount(): ?int
+    {
+        return $this->ticketAmount;
+    }
+
+    public function getServiceFeeAmount(): ?int
+    {
+        return $this->serviceFeeAmount;
+    }
+
+    public function getGatewayFeeAmount(): ?int
+    {
+        return $this->gatewayFeeAmount;
+    }
+
+    public function getGatewayRateBps(): ?int
+    {
+        return $this->gatewayRateBps;
+    }
+
+    public function getPricingVersion(): ?string
+    {
+        return $this->pricingVersion;
+    }
+
+    public function getCurrency(): string
+    {
+        return $this->currency;
     }
 
     public function getMomoFeeAmount(): ?string

@@ -99,17 +99,15 @@ class Ticket
     #[Groups(['ticket:read', 'ticket:write'])]
     private string $status = 'en_attente';
 
-    /**
-     * Part nette du prix de la réservation affectée à CE billet.
-     *
-     * Cette valeur évite les erreurs de division lors du règlement de plusieurs
-     * billets d'une même réservation (ex: 14 999 / 3). Le dernier billet reçoit
-     * le reliquat afin que la somme des billets soit exactement égale au montant
-     * net de la réservation.
-     */
+    /** @deprecated Legacy decimal settlement snapshot. */
     #[ORM\Column(name: 'settlement_amount', type: Types::DECIMAL, precision: 12, scale: 2, nullable: true)]
-    #[Groups(['ticket:read'])]
     private ?string $settlementAmount = null;
+
+    #[ORM\Column(name: 'ticket_amount', type: Types::INTEGER, nullable: true)]
+    private ?int $ticketAmount = null;
+
+    #[ORM\Column(name: 'service_fee_amount', type: Types::INTEGER, nullable: true)]
+    private ?int $serviceFeeAmount = null;
 
     #[ORM\Column(name: 'validated_at', type: Types::DATETIME_MUTABLE, nullable: true)]
     #[Groups(['ticket:read', 'ticket:write'])]
@@ -219,6 +217,46 @@ class Ticket
     public function setSettlementAmount(?string $settlementAmount): static
     {
         $this->settlementAmount = $settlementAmount;
+        return $this;
+    }
+
+    public function getTicketAmount(): ?int
+    {
+        return $this->ticketAmount;
+    }
+
+    public function setTicketAmount(int $ticketAmount): static
+    {
+        if ($ticketAmount < 0 || ($this->ticketAmount !== null && $this->ticketAmount !== $ticketAmount)) {
+            throw new \LogicException('Le montant du billet est invalide ou immuable.');
+        }
+        $this->ticketAmount = $ticketAmount;
+
+        return $this;
+    }
+
+    public function applyRescheduledTicketAmount(int $ticketAmount): static
+    {
+        if ($ticketAmount < 0) {
+            throw new \InvalidArgumentException('Le montant du billet doit être un montant XAF positif ou nul.');
+        }
+        $this->ticketAmount = $ticketAmount;
+
+        return $this;
+    }
+
+    public function getServiceFeeAmount(): ?int
+    {
+        return $this->serviceFeeAmount;
+    }
+
+    public function setServiceFeeAmount(int $serviceFeeAmount): static
+    {
+        if ($serviceFeeAmount < 0 || ($this->serviceFeeAmount !== null && $this->serviceFeeAmount !== $serviceFeeAmount)) {
+            throw new \LogicException('Le frais de service du billet est invalide ou immuable.');
+        }
+        $this->serviceFeeAmount = $serviceFeeAmount;
+
         return $this;
     }
 

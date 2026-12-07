@@ -5,6 +5,7 @@ namespace App\Controller\Admin;
 use App\Security\AdminRoleVoter;
 
 use App\Repository\SystemSettingRepository;
+use App\Service\AuditLoggerInterface;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -14,16 +15,17 @@ use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Security\Http\Attribute\IsGranted;
 
 #[Route('/api/admin/settings')]
-#[IsGranted(AdminRoleVoter::SUPER)]
 #[IsGranted('ROLE_ADMIN')]
 class AdminSystemSettingsController extends AbstractController
 {
     public function __construct(
         private readonly SystemSettingRepository $systemSettingRepository,
         private readonly EntityManagerInterface $entityManager,
+        private readonly AuditLoggerInterface $auditLogger,
     ) {}
 
     #[Route('', name: 'api_admin_settings_list', methods: ['GET'])]
+    #[IsGranted(AdminRoleVoter::FINANCE)]
     public function list(): JsonResponse
     {
         $setting = $this->systemSettingRepository->findOrCreateSystemSetting();
@@ -36,6 +38,7 @@ class AdminSystemSettingsController extends AbstractController
     }
 
     #[Route('', name: 'api_admin_settings_update', methods: ['PUT', 'PATCH'])]
+    #[IsGranted(AdminRoleVoter::FINANCE)]
     public function update(Request $request): JsonResponse
     {
         $payload = json_decode($request->getContent(), true);
@@ -48,13 +51,19 @@ class AdminSystemSettingsController extends AbstractController
 
         $setting = $this->systemSettingRepository->findOrCreateSystemSetting();
         $data = $this->normalizeSettings($setting->getData());
+        $beforePricing = [
+            'serviceFee' => $data['serviceFee'] ?? null,
+            'gatewayRateBps' => $data['gatewayRateBps'] ?? null,
+        ];
+        $isSuperAdmin = $this->isGranted(AdminRoleVoter::SUPER);
 
         $allowedKeys = [
             'platformName',
             'supportEmail',
             'supportPhone',
             'currency',
-            'platformFee',
+            'serviceFee',
+            'gatewayRateBps',
             'paymentMethods',
             'momoOperators',
             'security',
@@ -65,6 +74,40 @@ class AdminSystemSettingsController extends AbstractController
 
         foreach ($payload as $key => $value) {
             if (!in_array($key, $allowedKeys, true)) {
+                continue;
+            }
+            if ($key === 'gatewayRateBps' && !$isSuperAdmin) {
+                return $this->json([
+                    'success' => false,
+                    'message' => 'Seul le super administrateur peut modifier le taux passerelle.',
+                ], Response::HTTP_FORBIDDEN);
+            }
+            if (!$isSuperAdmin && $key !== 'serviceFee') {
+                return $this->json([
+                    'success' => false,
+                    'message' => 'Le rôle finance peut uniquement modifier les frais de service.',
+                ], Response::HTTP_FORBIDDEN);
+            }
+
+            if ($key === 'serviceFee') {
+                if (!is_int($value) || $value < 0) {
+                    return $this->json([
+                        'success' => false,
+                        'message' => 'Les frais de service doivent être un entier supérieur ou égal à zéro.',
+                    ], Response::HTTP_BAD_REQUEST);
+                }
+                $data['serviceFee'] = $value;
+                continue;
+            }
+
+            if ($key === 'gatewayRateBps') {
+                if (!is_int($value) || $value < 0 || $value >= 10_000) {
+                    return $this->json([
+                        'success' => false,
+                        'message' => 'Le taux passerelle doit être un entier compris entre 0 et 9999 points de base.',
+                    ], Response::HTTP_BAD_REQUEST);
+                }
+                $data['gatewayRateBps'] = $value;
                 continue;
             }
 
@@ -105,6 +148,21 @@ class AdminSystemSettingsController extends AbstractController
         $this->entityManager->persist($setting);
         $this->entityManager->flush();
 
+        $afterPricing = [
+            'serviceFee' => $data['serviceFee'] ?? null,
+            'gatewayRateBps' => $data['gatewayRateBps'] ?? null,
+        ];
+        if ($beforePricing !== $afterPricing) {
+            $this->auditLogger->record(
+                'PRICING_SETTINGS_UPDATED',
+                'SystemSetting',
+                'system',
+                $beforePricing,
+                $afterPricing,
+                ['source' => 'admin.settings.update'],
+            );
+        }
+
         return $this->json([
             'success' => true,
             'data' => $data,
@@ -123,8 +181,7 @@ class AdminSystemSettingsController extends AbstractController
             'platformName' => 'Tansico',
             'supportEmail' => 'support@tansico.com',
             'supportPhone' => '+221 33 800 00 00',
-            'currency' => 'FCFA',
-            'platformFee' => 350,
+            'currency' => 'XAF',
             'paymentMethods' => [
                 ['name' => 'Wave', 'enabled' => true, 'icon' => 'fa-wave-square'],
                 ['name' => 'Orange Money', 'enabled' => true, 'icon' => 'fa-mobile-screen-button'],
@@ -138,8 +195,8 @@ class AdminSystemSettingsController extends AbstractController
             // disbursementFeeRate : absorbé par la plateforme, jamais déduit
             // du montant reçu par le bénéficiaire.
             'momoOperators' => [
-                ['id' => 'MTN_MOMO', 'name' => 'MTN Mobile Money', 'collectionFeeRate' => 3.0, 'disbursementFeeRate' => 3.0, 'enabled' => true],
-                ['id' => 'AIRTEL_MOMO', 'name' => 'Airtel Money', 'collectionFeeRate' => 3.0, 'disbursementFeeRate' => 3.0, 'enabled' => true],
+                ['id' => 'MTN_MOMO', 'name' => 'MTN Mobile Money', 'enabled' => true],
+                ['id' => 'AIRTEL_MOMO', 'name' => 'Airtel Money', 'enabled' => true],
             ],
             'security' => [
                 'force2FA' => true,
@@ -199,7 +256,7 @@ class AdminSystemSettingsController extends AbstractController
      * silencieusement corrompre la config financière.
      *
      * @param string|null $error Rempli avec un message précis si le retour est null.
-     * @return array<int, array{id:string,name:string,collectionFeeRate:float,disbursementFeeRate:float,enabled:bool}>|null
+     * @return array<int, array{id:string,name:string,disbursementFeeRate:float,enabled:bool}>|null
      */
     private function normalizeMomoOperators(array $payload, array $currentOperators, ?string &$error = null): ?array
     {
@@ -226,28 +283,23 @@ class AdminSystemSettingsController extends AbstractController
 
             $prev = $existing[$id] ?? null;
 
-            $collectionRate = array_key_exists('collectionFeeRate', $item)
-                ? $item['collectionFeeRate']
-                : ($prev['collectionFeeRate'] ?? 3.0);
             $disbursementRate = array_key_exists('disbursementFeeRate', $item)
                 ? $item['disbursementFeeRate']
-                : ($prev['disbursementFeeRate'] ?? 3.0);
+                : ($prev['disbursementFeeRate'] ?? null);
 
-            if (!is_numeric($collectionRate) || !is_numeric($disbursementRate)) {
-                $error = sprintf("Opérateur \"%s\" : les taux doivent être numériques.", $name);
+            if (!is_numeric($disbursementRate)) {
+                $error = sprintf("Opérateur \"%s\" : le taux de décaissement doit être configuré.", $name);
                 return null;
             }
-            $collectionRate = (float) $collectionRate;
             $disbursementRate = (float) $disbursementRate;
-            if ($collectionRate < 0 || $collectionRate > 100 || $disbursementRate < 0 || $disbursementRate > 100) {
-                $error = sprintf("Opérateur \"%s\" : les taux doivent être compris entre 0 et 100.", $name);
+            if ($disbursementRate < 0 || $disbursementRate > 100) {
+                $error = sprintf("Opérateur \"%s\" : le taux de décaissement doit être compris entre 0 et 100.", $name);
                 return null;
             }
 
             $operators[] = [
                 'id' => $id,
                 'name' => $name,
-                'collectionFeeRate' => round($collectionRate, 4),
                 'disbursementFeeRate' => round($disbursementRate, 4),
                 'enabled' => isset($item['enabled']) ? (bool) $item['enabled'] : ($prev['enabled'] ?? true),
             ];
