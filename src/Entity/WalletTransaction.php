@@ -18,14 +18,10 @@ use Symfony\Component\Serializer\Attribute\Groups;
  * calculer un solde).
  */
 #[ORM\Entity(repositoryClass: WalletTransactionRepository::class)]
-#[ORM\Table(
-    name: '`wallet_transactions`',
-    uniqueConstraints: [
-        new ORM\UniqueConstraint(name: 'UNIQ_WALLET_TX_SOURCE_SCOPE', columns: ['source', 'idempotency_scope']),
-        new ORM\UniqueConstraint(name: 'UNIQ_WALLET_TX_SOURCE_TICKET', columns: ['source', 'ticket_id']),
-        new ORM\UniqueConstraint(name: 'UNIQ_WALLET_TX_SOURCE_WITHDRAWAL', columns: ['source', 'withdrawal_request_id']),
-    ]
-)]
+#[ORM\Table(name: '`wallet_transactions`')]
+#[ORM\UniqueConstraint(name: 'UNIQ_WALLET_TX_SOURCE_SCOPE', columns: ['source', 'idempotency_scope'])]
+#[ORM\UniqueConstraint(name: 'UNIQ_WALLET_TX_SOURCE_TICKET', columns: ['source', 'ticket_id'])]
+#[ORM\UniqueConstraint(name: 'UNIQ_WALLET_TX_SOURCE_WITHDRAWAL', columns: ['source', 'withdrawal_request_id'])]
 #[ApiResource(
     normalizationContext: ['groups' => ['wallet_tx:read']],
     operations: [

@@ -11,6 +11,7 @@ use App\Entity\User;
 use App\Security\AdminRoleVoter;
 use App\Security\AgencyAccessVoter;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Security\Core\Authentication\Token\NullToken;
 use Symfony\Component\Security\Core\Authentication\Token\UsernamePasswordToken;
 use Symfony\Component\Security\Core\Authorization\Voter\VoterInterface;
 
@@ -71,6 +72,14 @@ final class AgencyAccessVoterTest extends TestCase
         self::assertSame(
             VoterInterface::ACCESS_GRANTED,
             (new AdminRoleVoter())->vote($token, null, [AdminRoleVoter::FINANCE]),
+        );
+    }
+
+    public function testAnonymousUserCannotAccessAgencyOperations(): void
+    {
+        self::assertSame(
+            VoterInterface::ACCESS_DENIED,
+            (new AgencyAccessVoter())->vote(new NullToken(), null, [AgencyAccessVoter::AGENCY_ADMIN]),
         );
     }
 

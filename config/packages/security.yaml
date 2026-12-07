@@ -72,6 +72,7 @@ security:
         - { path: ^/api/revenue(?:/|$), roles: AGENCY_ADMIN_ACCESS }
         - { path: ^/api/agency(?:/|$), roles: AGENCY_ADMIN_ACCESS }
         - { path: ^/api/agent(?:/|$), roles: ACTIVE_AGENCY_AGENT }
+        - { path: ^/api/buses(?:/|$), roles: AGENCY_ADMIN_ACCESS }
         # NOUVEAU : toutes les routes admin exigent ROLE_ADMIN (ou un sous-rôle)
         - { path: ^/api/admin, roles: ROLE_ADMIN }
         - { path: ^/api, roles: IS_AUTHENTICATED_FULLY }
