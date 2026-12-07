@@ -12,6 +12,8 @@ use App\Entity\WithdrawalRequest;
 use App\Entity\User;
 use App\Entity\Agent;
 use App\Entity\Trip;
+use App\Dto\Partner\PartnerTransactionStatsDto;
+use App\Dto\Partner\AgencyRecentBookingDto;
 use App\Repository\PaymentLogRepository;
 use App\Repository\AgentRepository;
 use App\Repository\TicketRepository;
@@ -58,6 +60,8 @@ class PartnerFinanceController extends AbstractController
         if (!$agency) {
             return new JsonResponse(['message' => 'Aucune agence associée.'], Response::HTTP_FORBIDDEN);
         }
+        $currentAgent = $this->agentRepository->findOneBy(['user' => $user]);
+        $isAgencyAdmin = $currentAgent?->getAgentRole() === 'admin_agence';
 
         $idempotencyKey = trim((string) $request->headers->get('Idempotency-Key', ''));
         if ($idempotencyKey !== '' && !preg_match('/^[A-Za-z0-9._:-]{8,100}$/', $idempotencyKey)) {
@@ -155,9 +159,8 @@ class PartnerFinanceController extends AbstractController
             }
         }
 
-        $grossRevenue = '0.00';      // Montant des réservations actuellement confirmées (payées, non annulées)
-        $activeReservationIds = []; // Sert de périmètre cohérent pour le calcul de la commission plateforme
-
+        $ticketAmount = 0;
+        $ticketAmountSnapshotComplete = true;
         $reservationsByStatus = [
             'enAttentePaiement' => 0,             // paiement pas encore confirmé
             'confirmees' => 0,                    // payées et toujours actives
@@ -178,8 +181,11 @@ class PartnerFinanceController extends AbstractController
             switch ($status) {
                 case 'paye':
                     $reservationsByStatus['confirmees']++;
-                    $grossRevenue = bcadd($grossRevenue, (string) $reservation->getTotalAmount(), 2);
-                    $activeReservationIds[] = $id;
+                    if ($reservation->getTicketAmount() === null) {
+                        $ticketAmountSnapshotComplete = false;
+                    } else {
+                        $ticketAmount += $reservation->getTicketAmount();
+                    }
                     break;
 
                 case 'en_attente':
@@ -221,71 +227,7 @@ class PartnerFinanceController extends AbstractController
         // WalletTransaction::SOURCE_RESERVATION_PAYMENT). Sommer le brut ici
         // gonflait artificiellement ce solde "à risque" (voir aussi
         // getPendingRefundAmount(), même correctif, utilisée par createWithdrawal()).
-        $pendingRefundsAmount = number_format($this->getPendingRefundAmount($agency), 2, '.', '');
-
-        // La commission plateforme est calculée UNIQUEMENT sur le périmètre des
-        // réservations actuellement actives (confirmées et non annulées) : c'est
-        // exactement le même périmètre que $grossRevenue, ce qui garantit que
-        // netRevenue = grossRevenue - platformFees reste cohérent. Inclure les
-        // commissions de réservations depuis annulées gonflerait artificiellement
-        // les frais déduits par rapport au chiffre d'affaires réellement actif.
-        if (empty($activeReservationIds)) {
-            $platformFees = '0.00';
-            $momoFees = '0.00';
-            $netRevenue = '0.00';
-        } else {
-            $platformFees = (string) $this->em->getRepository(WalletTransaction::class)->createQueryBuilder('wt')
-                ->select('COALESCE(SUM(wt.amount), 0) as total')
-                ->join('wt.wallet', 'w')
-                ->where('wt.source = :source')
-                ->andWhere('wt.reservation IN (:reservationIds)')
-                ->andWhere('w.type = :platformType')
-                ->setParameter('source', WalletTransaction::SOURCE_PLATFORM_FEE)
-                ->setParameter('reservationIds', $activeReservationIds)
-                ->setParameter('platformType', Wallet::TYPE_PLATFORM)
-                ->getQuery()
-                ->getSingleScalarResult();
-            $platformFees = bcadd((string) $platformFees, '0.00', 2);
-
-            // 👈 NOUVEAU (traçabilité) : frais momo d'encaissement déjà inclus
-            // dans $grossRevenue mais qui ne revient ni à l'agence ni à la
-            // plateforme (pass-through, voir WalletService::recordMomoCollectionFee()).
-            // Exposé séparément pour que le partenaire comprenne l'écart entre
-            // "revenue" (brut payé par le client) et "netRevenue".
-            $momoFees = (string) $this->em->getRepository(WalletTransaction::class)->createQueryBuilder('wt')
-                ->select('COALESCE(SUM(wt.amount), 0) as total')
-                ->where('wt.source = :source')
-                ->andWhere('wt.reservation IN (:reservationIds)')
-                ->setParameter('source', WalletTransaction::SOURCE_MOMO_COLLECTION_FEE)
-                ->setParameter('reservationIds', $activeReservationIds)
-                ->getQuery()
-                ->getSingleScalarResult();
-            $momoFees = bcadd((string) $momoFees, '0.00', 2);
-
-            // 👈 CORRIGÉ (bug principal) : netRevenue = grossRevenue - platformFees
-            // ne retirait jamais le frais momo, alors qu'il est bien inclus dans
-            // reservation.totalAmount / $grossRevenue. Le partenaire voyait donc
-            // un "revenu net" supérieur à ce qui est réellement crédité à son
-            // wallet. On aligne maintenant sur le ledger (WalletTransaction::
-            // SOURCE_RESERVATION_PAYMENT), qui contient déjà le montant NET exact
-            // tel que crédité par WalletService::creditForReservationPayment() —
-            // source de vérité unique, pas de recalcul dupliqué des frais ici.
-            $netRevenue = (string) $this->em->getRepository(WalletTransaction::class)->createQueryBuilder('wt')
-                ->select('COALESCE(SUM(wt.amount), 0) as total')
-                ->where('wt.wallet = :wallet')
-                ->andWhere('wt.source = :source')
-                ->andWhere('wt.reservation IN (:reservationIds)')
-                ->setParameter('wallet', $wallet)
-                ->setParameter('source', WalletTransaction::SOURCE_RESERVATION_PAYMENT)
-                ->setParameter('reservationIds', $activeReservationIds)
-                ->getQuery()
-                ->getSingleScalarResult();
-            $netRevenue = bcadd((string) $netRevenue, '0.00', 2);
-        }
-
-        if (bccomp($netRevenue, '0.00', 2) < 0) {
-            $netRevenue = '0.00';
-        }
+        $pendingRefundsAmount = $this->getPendingRefundAmount($agency);
 
         // Les billets annulés ('annule', produits par BookingController::cancel())
         // ne doivent compter ni dans le nombre de passagers "actifs" ni dans le
@@ -335,10 +277,6 @@ class PartnerFinanceController extends AbstractController
             ->getResult();
 
         $recentActivity = array_map(function (WalletTransaction $tx) {
-            $signedAmount = $tx->getType() === WalletTransaction::TYPE_CREDIT
-                ? (string) $tx->getAmount()
-                : bcsub('0.00', (string) $tx->getAmount(), 2);
-
             $status = $tx->getSource() === WalletTransaction::SOURCE_WITHDRAWAL_HOLD
                 ? 'En cours'
                 : 'Terminé';
@@ -346,7 +284,6 @@ class PartnerFinanceController extends AbstractController
             return [
                 'id' => $tx->getId(),
                 'description' => $tx->getDescription(),
-                'amount' => $signedAmount,
                 'type' => $tx->getType(),
                 'status' => $status,
                 'reservationId' => $tx->getReservation()?->getId(),
@@ -361,15 +298,16 @@ class PartnerFinanceController extends AbstractController
         );
 
         $dailyTotals = [];
+        $incompleteDays = [];
         $today = new \DateTimeImmutable();
         for ($i = 5; $i >= 0; $i--) {
             $date = $today->sub(new \DateInterval("P{$i}D"));
-            $dailyTotals[$date->format('Y-m-d')] = '0.00';
+            $dailyTotals[$date->format('Y-m-d')] = 0;
         }
 
-        // Transactions par jour pour cette agence (uniquement les paiements confirmés)
+        // Uniquement les montants de billets; les frais ne sont pas exposés.
         $transactionsByDay = $this->paymentLogRepository->createQueryBuilder('p')
-            ->select('DATE(p.createdAt) as day, SUM(p.amount) as total')
+            ->select('DISTINCT DATE(p.createdAt) as day, r.id as reservationId, r.ticketAmount as ticketAmount')
             ->join('p.reservation', 'r')
             ->join('r.trip', 't')
             ->where('t.agency = :agency')
@@ -378,14 +316,21 @@ class PartnerFinanceController extends AbstractController
             ->setParameter('agency', $agency)
             ->setParameter('status', 'SUCCESS')
             ->setParameter('start', $today->sub(new \DateInterval('P5D'))->setTime(0, 0, 0))
-            ->groupBy('day')
             ->getQuery()
             ->getArrayResult();
 
         foreach ($transactionsByDay as $row) {
-            if (isset($dailyTotals[$row['day']])) {
-                $dailyTotals[$row['day']] = bcadd((string) $row['total'], '0.00', 2);
+            $day = (string) $row['day'];
+            if (isset($dailyTotals[$day])) {
+                if ($row['ticketAmount'] === null) {
+                    $incompleteDays[$day] = true;
+                } else {
+                    $dailyTotals[$day] += (int) $row['ticketAmount'];
+                }
             }
+        }
+        foreach (array_keys($incompleteDays) as $day) {
+            $dailyTotals[$day] = null;
         }
 
         // Répartition par statut pour cette agence
@@ -408,11 +353,10 @@ class PartnerFinanceController extends AbstractController
 
         $savedReports = $this->buildSavedReports($user);
 
-        return new JsonResponse([
-            'revenue' => $grossRevenue,
-            'netRevenue' => $netRevenue,
-            'platformFees' => $platformFees,
-            'momoFees' => $momoFees,
+        $response = [
+            'ticketAmount' => $ticketAmountSnapshotComplete ? $ticketAmount : null,
+            'ticketAmountSnapshotComplete' => $ticketAmountSnapshotComplete,
+            'currency' => 'XAF',
             'revenueChange' => '0%',
             'activeTrips' => $totalTrips,
             'totalPassengers' => $totalPassengers,
@@ -424,31 +368,35 @@ class PartnerFinanceController extends AbstractController
             // plus haut). Permet au partenaire de comprendre pourquoi son solde
             // disponible peut encore inclure de l'argent "en sursis".
             'reservationsByStatus' => $reservationsByStatus,
-            'balance' => [
-                'available' => $wallet->getAvailableBalance(),
-                'blocked' => $wallet->getBlockedBalance(),
-                'reserved' => $wallet->getReservedBalance(),
-                'pending' => $wallet->getReservedBalance(),
-                'total' => $wallet->getTotalBalance(),
-                'totalEarned' => $wallet->getTotalEarned(),
-                'totalWithdrawn' => $wallet->getTotalWithdrawn(),
-                'atRisk' => $pendingRefundsAmount,
-                'pendingTransactions' => $pendingWithdrawals,
-            ],
             'recentTransactions' => $recentActivity,
             'withdrawals' => array_map(fn(WithdrawalRequest $w) => [
                 'id' => $w->getId(),
-                'amount' => round((float) $w->getAmount(), 2),
                 'status' => $w->getStatus(),
                 'method' => $w->getMethod(),
                 'createdAt' => $w->getCreatedAt()?->format('c'),
             ], $withdrawals),
             'chartLabels' => array_map(fn(string $date) => (new \DateTimeImmutable($date))->format('d M'), array_keys($dailyTotals)),
             'chartData' => array_values($dailyTotals),
+            'chartTicketAmountSnapshotComplete' => array_map(fn(string $day) => !isset($incompleteDays[$day]), array_keys($dailyTotals)),
             'breakdownLabels' => $breakdownLabels,
             'breakdownData' => $breakdownData,
             'savedReports' => $savedReports,
-        ], Response::HTTP_OK);
+        ];
+        if ($isAgencyAdmin) {
+            $response['balance'] = [
+                'available' => $this->toXafInteger($wallet->getAvailableBalance()),
+                'blocked' => $this->toXafInteger($wallet->getBlockedBalance()),
+                'reserved' => $this->toXafInteger($wallet->getReservedBalance()),
+                'pending' => $this->toXafInteger($wallet->getReservedBalance()),
+                'total' => $this->toXafInteger($wallet->getTotalBalance()),
+                'totalEarned' => $this->toXafInteger($wallet->getTotalEarned()),
+                'totalWithdrawn' => $this->toXafInteger($wallet->getTotalWithdrawn()),
+                'atRisk' => $pendingRefundsAmount,
+                'pendingTransactions' => $pendingWithdrawals,
+            ];
+        }
+
+        return new JsonResponse($response, Response::HTTP_OK);
     }
 
     // #[Route('/api/partner/revenue-chart', name: 'api_partner_revenue_chart', methods: ['GET'])]
@@ -637,7 +585,7 @@ class PartnerFinanceController extends AbstractController
             return new JsonResponse(['message' => 'Payload JSON invalide.'], Response::HTTP_BAD_REQUEST);
         }
 
-        $amount = isset($data['amount']) && is_numeric($data['amount']) ? number_format((float) $data['amount'], 2, '.', '') : null;
+        $amount = $this->parseXafInput($data['amount'] ?? null);
         $method = $data['paymentMethod'] ?? $data['method'] ?? null;
         $notes = $data['notes'] ?? null;
         $idempotencyKey = trim((string) $request->headers->get('Idempotency-Key', ''));
@@ -645,7 +593,7 @@ class PartnerFinanceController extends AbstractController
             return new JsonResponse(['message' => 'Idempotency-Key invalide.'], Response::HTTP_BAD_REQUEST);
         }
 
-        if ($amount === null || bccomp($amount, '0.00', 2) <= 0) {
+        if ($amount === null || $amount <= 0) {
             return new JsonResponse(['message' => 'Montant invalide.'], Response::HTTP_BAD_REQUEST);
         }
         if (!$method) {
@@ -653,16 +601,16 @@ class PartnerFinanceController extends AbstractController
         }
 
         $wallet = $this->walletService->getOrCreateWallet($agency);
-        $available = (float) $wallet->getAvailableBalance();
+        $available = $this->toXafInteger($wallet->getAvailableBalance());
         $pendingRefundAmount = $this->getPendingRefundAmount($agency);
-        $effectiveAvailable = max(0.0, $available - $pendingRefundAmount);
+        $effectiveAvailable = max(0, $available - $pendingRefundAmount);
 
-        if (bccomp($amount, number_format($effectiveAvailable, 2, '.', ''), 2) === 1) {
+        if ($amount > $effectiveAvailable) {
             return new JsonResponse([
                 'message' => 'Retrait bloqué : votre solde disponible est déjà engagé par des remboursements en attente de réservation.',
                 'available' => $available,
-                'pendingRefunds' => round($pendingRefundAmount, 2),
-                'effectiveAvailable' => round($effectiveAvailable, 2),
+                'pendingRefunds' => $pendingRefundAmount,
+                'effectiveAvailable' => $effectiveAvailable,
             ], Response::HTTP_BAD_REQUEST);
         }
 
@@ -690,9 +638,9 @@ class PartnerFinanceController extends AbstractController
             }
 
             $wallet = $lockedWallet;
-            $available = $wallet->getAvailableBalance();
-            $effectiveAvailable = bcsub($available, number_format($pendingRefundAmount, 2, '.', ''), 2);
-            if (bccomp($amount, $effectiveAvailable, 2) === 1) {
+            $available = $this->toXafInteger($wallet->getAvailableBalance());
+            $effectiveAvailable = $available - $pendingRefundAmount;
+            if ($amount > $effectiveAvailable) {
                 throw new \RuntimeException('Solde disponible insuffisant après prise en compte des remboursements en attente.');
             }
 
@@ -705,7 +653,7 @@ class PartnerFinanceController extends AbstractController
             $connection->rollBack();
             return new JsonResponse([
                 'message' => $e->getMessage(),
-                'available' => (float) $wallet->getAvailableBalance(),
+                'available' => $this->toXafInteger($wallet->getAvailableBalance()),
             ], Response::HTTP_CONFLICT);
         }
 
@@ -720,8 +668,8 @@ class PartnerFinanceController extends AbstractController
             'success' => true,
             'withdrawalId' => $withdrawal->getId(),
             'status' => $withdrawal->getStatus(),
-            'available' => (float) $wallet->getAvailableBalance(),
-            'pending' => (float) $wallet->getReservedBalance(),
+            'available' => $this->toXafInteger($wallet->getAvailableBalance()),
+            'pending' => $this->toXafInteger($wallet->getReservedBalance()),
         ], Response::HTTP_CREATED);
     }
 
@@ -737,7 +685,7 @@ class PartnerFinanceController extends AbstractController
      * bloquait des demandes de retrait alors que le solde disponible net
      * était suffisant.
      */
-    private function getPendingRefundAmount(Agency $agency): float
+    private function getPendingRefundAmount(Agency $agency): int
     {
         $reservationIds = $this->em->getRepository(PaymentLog::class)->createQueryBuilder('pl')
             ->select('DISTINCT IDENTITY(pl.reservation) as reservationId')
@@ -754,7 +702,7 @@ class PartnerFinanceController extends AbstractController
         $reservationIds = array_map(static fn(array $row) => (int) $row['reservationId'], $reservationIds);
 
         if (empty($reservationIds)) {
-            return 0.0;
+            return 0;
         }
 
         $wallet = $this->walletService->getOrCreateWallet($agency);
@@ -769,7 +717,32 @@ class PartnerFinanceController extends AbstractController
             ->getQuery()
             ->getSingleScalarResult();
 
-        return round((float) $pendingRefundAmount, 2);
+        return $this->toXafInteger((string) $pendingRefundAmount);
+    }
+
+    private function parseXafInput(mixed $value): ?int
+    {
+        if (!is_int($value) && (!is_string($value) || !preg_match('/^[0-9]+$/', $value))) {
+            return null;
+        }
+
+        $amount = filter_var((string) $value, FILTER_VALIDATE_INT);
+
+        return $amount === false ? null : $amount;
+    }
+
+    private function toXafInteger(?string $amount): int
+    {
+        if ($amount === null || !preg_match('/^-?[0-9]+(?:\\.00)?$/', $amount)) {
+            throw new \LogicException('Un montant monétaire non entier XAF est présent dans le wallet.');
+        }
+
+        $integer = (int) $amount;
+        if (bccomp((string) $integer, $amount, 2) !== 0) {
+            throw new \LogicException('Un montant monétaire non entier XAF est présent dans le wallet.');
+        }
+
+        return $integer;
     }
 
     public function listWithdrawals(Request $request): JsonResponse
@@ -792,7 +765,7 @@ class PartnerFinanceController extends AbstractController
         return new JsonResponse(array_map(function (WithdrawalRequest $w) {
             return [
                 'id' => $w->getId(),
-                'amount' => $w->getAmount(),
+                'amount' => $this->toXafInteger($w->getAmount()),
                 'method' => $w->getMethod(),
                 'status' => $w->getStatus(),
                 'notes' => $w->getNotes(),
@@ -822,7 +795,7 @@ class PartnerFinanceController extends AbstractController
 
         return new JsonResponse([
             'id' => $withdrawal->getId(),
-            'amount' => $withdrawal->getAmount(),
+            'amount' => $this->toXafInteger($withdrawal->getAmount()),
             'method' => $withdrawal->getMethod(),
             'status' => $withdrawal->getStatus(),
             'notes' => $withdrawal->getNotes(),
@@ -845,25 +818,39 @@ class PartnerFinanceController extends AbstractController
             return new JsonResponse(['message' => 'Aucune agence associée.'], Response::HTTP_FORBIDDEN);
         }
 
-        $query = $this->paymentLogRepository->createQueryBuilder('p')
-            ->select('p.status as status, COUNT(p.id) as count, SUM(p.amount) as total')
+        $rows = $this->paymentLogRepository->createQueryBuilder('p')
+            ->select('DISTINCT p.status as status, r.id as reservationId, r.ticketAmount as ticketAmount')
             ->join('p.reservation', 'r')
             ->join('r.trip', 't')
             ->where('t.agency = :agency')
-            ->groupBy('p.status')
             ->setParameter('agency', $agency)
-            ->getQuery();
+            ->getQuery()
+            ->getArrayResult();
 
-        $stats = $query->getArrayResult();
         $grouped = [];
-        foreach ($stats as $row) {
-            $grouped[$row['status']] = [
-                'count' => (int)$row['count'],
-                'total' => (float)$row['total'],
+        foreach ($rows as $row) {
+            $status = (string) $row['status'];
+            $grouped[$status] ??= [
+                'count' => 0,
+                'ticketAmount' => 0,
+                'ticketAmountSnapshotComplete' => true,
+                'currency' => 'XAF',
             ];
+            ++$grouped[$status]['count'];
+            if ($row['ticketAmount'] === null) {
+                $grouped[$status]['ticketAmountSnapshotComplete'] = false;
+            } else {
+                $grouped[$status]['ticketAmount'] += (int) $row['ticketAmount'];
+            }
         }
+        foreach ($grouped as &$stats) {
+            if (!$stats['ticketAmountSnapshotComplete']) {
+                $stats['ticketAmount'] = null;
+            }
+        }
+        unset($stats);
 
-        return new JsonResponse(['transactionStats' => $grouped], Response::HTTP_OK);
+        return new JsonResponse((new PartnerTransactionStatsDto($grouped))->toArray(), Response::HTTP_OK);
     }
 
     #[Route('/api/revenue', name: 'api_revenue', methods: ['GET'])]
@@ -909,15 +896,16 @@ class PartnerFinanceController extends AbstractController
         foreach ($results as $row) {
             $dateKey = $row['createdAt']->format('Y-m-d');
             if (!isset($series[$dateKey])) {
-                $series[$dateKey] = 0.0;
+                $series[$dateKey] = 0;
             }
-            $series[$dateKey] += (float)$row['amount'];
+            $series[$dateKey] += $this->toXafInteger((string) $row['amount']);
         }
 
         return new JsonResponse([
             'labels' => array_keys($series),
             'data' => array_values($series),
-            'totalRevenue' => array_sum($series),
+            'ticketAmount' => array_sum($series),
+            'currency' => 'XAF',
         ], Response::HTTP_OK);
     }
 
@@ -953,32 +941,13 @@ class PartnerFinanceController extends AbstractController
 
         $reservations = $qb->getQuery()->getResult();
 
-        $bookingsData = array_map(function (Reservation $reservation) {
-            $trip = $reservation->getTrip();
-
-            // Recherche du ticket lié
-            $ticket = $this->ticketRepository->findOneBy(['reservation' => $reservation]);
-
-            return [
-                'id' => $reservation->getId(),
-                'passengerName' => $ticket?->getPassengerName() ?? 'N/A',
-                'passengerPhone' => $ticket?->getPassengerPhone() ?? 'N/A',
-                'route' => $trip->getDepartureCity() . ' → ' . $trip->getArrivalCity(),
-                'departureCity' => $trip->getDepartureCity(),
-                'arrivalCity' => $trip->getArrivalCity(),
-                'departureTime' => $trip->getDepartureTime()?->format('c'),
-                'estimatedArrivalTime' => $trip->getEstimatedArrivalTime()?->format('c'),
-                'seatNumber' => $ticket?->getSeatNumber() ?? 'N/A',
-                'ticketCode' => $ticket?->getQrCodeToken() ?? 'N/A',
-                'price' => round($reservation->getTotalAmount(), 2),
-                'currency' => 'FCFA',
-                'paymentStatus' => $reservation->getPaymentStatus(),
-                'paymentMethod' => $reservation->getPaymentMethod() ?? 'N/A',
-                'ticketStatus' => $ticket?->getStatus() ?? 'pending',
-                'bookingDate' => $reservation->getCreatedAt()?->format('c'),
-                'createdAt' => $reservation->getCreatedAt()?->format('Y-m-d H:i:s'),
-            ];
-        }, $reservations);
+        $bookingsData = array_map(
+            fn(Reservation $reservation) => AgencyRecentBookingDto::fromReservation(
+                $reservation,
+                $this->ticketRepository->findOneBy(['reservation' => $reservation])
+            )->toArray(),
+            $reservations
+        );
 
         return new JsonResponse($bookingsData, 200);
     }

@@ -19,11 +19,10 @@ use Symfony\Component\Validator\Constraints as Assert;
 #[ORM\Entity(repositoryClass: WithdrawalRequestRepository::class)]
 #[ORM\Table(name: '`withdrawal_requests`')]
 #[ApiResource(
-    normalizationContext: ['groups' => ['withdrawal:read']],
+    normalizationContext: ['groups' => ['withdrawal:admin:read']],
     denormalizationContext: ['groups' => ['withdrawal:write']],
     operations: [
-        new GetCollection(security: "is_granted('ROLE_ADMIN') or is_granted('ROLE_PARTNER')"),
-        new Get(security: "is_granted('ROLE_ADMIN') or object.getRequestedBy() == user"),
+        new Get(security: "is_granted('ROLE_ADMIN')", normalizationContext: ['groups' => ['withdrawal:admin:read']]),
         new Post(
             uriTemplate: '/partner/withdrawals',
             controller: PartnerFinanceController::class . '::createWithdrawal',
@@ -80,7 +79,7 @@ class WithdrawalRequest
     #[ORM\Id]
     #[ORM\GeneratedValue]
     #[ORM\Column]
-    #[Groups(['withdrawal:read'])]
+    #[Groups(['withdrawal:admin:read', 'withdrawal:partner:read'])]
     private ?int $id = null;
 
     // L'agence propriétaire du portefeuille débité. Tous les agents d'une même
@@ -88,63 +87,63 @@ class WithdrawalRequest
     // retraits, puisque c'est l'agence — et non l'agent — qui possède les fonds.
     #[ORM\ManyToOne(targetEntity: Agency::class)]
     #[ORM\JoinColumn(name: 'agency_id', referencedColumnName: 'id', nullable: false, onDelete: 'CASCADE')]
-    #[Groups(['withdrawal:read'])]
+    #[Groups(['withdrawal:admin:read'])]
     private ?Agency $agency = null;
 
     // L'utilisateur (agent) qui a initié la demande — traçabilité uniquement,
     // n'est plus utilisé pour retrouver le solde ou l'historique.
     #[ORM\ManyToOne(targetEntity: User::class)]
     #[ORM\JoinColumn(name: 'requested_by_user_id', referencedColumnName: 'id', nullable: true, onDelete: 'SET NULL')]
-    #[Groups(['withdrawal:read'])]
+    #[Groups(['withdrawal:admin:read'])]
     private ?User $requestedBy = null;
 
     #[ORM\Column(type: Types::DECIMAL, precision: 10, scale: 2)]
     #[Assert\NotBlank(message: 'Le montant est obligatoire.')]
     #[Assert\Positive(message: 'Le montant doit être positif.')]
-    #[Groups(['withdrawal:read', 'withdrawal:write'])]
+    #[Groups(['withdrawal:admin:read', 'withdrawal:partner:read', 'withdrawal:write'])]
     private ?string $amount = null;
 
     #[ORM\Column(length: 50)]
     #[Assert\NotBlank(message: 'La méthode de retrait est obligatoire.')]
-    #[Groups(['withdrawal:read', 'withdrawal:write'])]
+    #[Groups(['withdrawal:admin:read', 'withdrawal:partner:read', 'withdrawal:write'])]
     private ?string $method = null;
 
     // Empêche les doublons de demande lors d'un double clic ou d'un retry réseau.
     #[ORM\Column(name: 'idempotency_key', length: 100, nullable: true, unique: true)]
-    #[Groups(['withdrawal:read'])]
+    #[Groups(['withdrawal:admin:read'])]
     private ?string $idempotencyKey = null;
 
     // pending | approved | rejected
     #[ORM\Column(length: 50)]
-    #[Groups(['withdrawal:read'])]
+    #[Groups(['withdrawal:admin:read', 'withdrawal:partner:read'])]
     private ?string $status = 'pending';
 
     #[ORM\Column(type: Types::TEXT, nullable: true)]
-    #[Groups(['withdrawal:read', 'withdrawal:write'])]
+    #[Groups(['withdrawal:admin:read', 'withdrawal:partner:read', 'withdrawal:write'])]
     private ?string $notes = null;
 
     // Renseigné par l'admin lors de l'approbation ou du rejet
     #[ORM\Column(name: 'admin_note', type: Types::TEXT, nullable: true)]
-    #[Groups(['withdrawal:read'])]
+    #[Groups(['withdrawal:admin:read'])]
     private ?string $adminNote = null;
 
     // L'admin qui a traité cette demande — pour la traçabilité
     #[ORM\ManyToOne(targetEntity: User::class)]
     #[ORM\JoinColumn(name: 'processed_by_admin_id', referencedColumnName: 'id', nullable: true, onDelete: 'SET NULL')]
-    #[Groups(['withdrawal:read'])]
+    #[Groups(['withdrawal:admin:read'])]
     private ?User $processedByAdmin = null;
 
     // Flag pour autoriser le paiement forcé (contourne la vérification de solvabilité)
     #[ORM\Column(name: 'force_paid', type: Types::BOOLEAN, options: ['default' => false])]
-    #[Groups(['withdrawal:read'])]
+    #[Groups(['withdrawal:admin:read'])]
     private bool $forcePaid = false;
 
     #[ORM\Column(name: 'processed_at', type: Types::DATETIME_MUTABLE, nullable: true)]
-    #[Groups(['withdrawal:read'])]
+    #[Groups(['withdrawal:admin:read', 'withdrawal:partner:read'])]
     private ?\DateTimeInterface $processedAt = null;
 
     #[ORM\Column(name: 'created_at', type: Types::DATETIME_MUTABLE, options: ['default' => 'CURRENT_TIMESTAMP'])]
-    #[Groups(['withdrawal:read'])]
+    #[Groups(['withdrawal:admin:read', 'withdrawal:partner:read'])]
     private ?\DateTimeInterface $createdAt = null;
 
     public function __construct()

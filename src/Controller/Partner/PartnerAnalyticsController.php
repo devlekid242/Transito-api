@@ -45,54 +45,22 @@ class PartnerAnalyticsController extends AbstractController
             ->orderBy('wt.createdAt', 'ASC')
             ->getQuery()->getResult();
 
-        $sales = '0.00';
-        $refunds = '0.00';
-        $noShows = '0.00';
-        $withdrawn = '0.00';
-        $credits = '0.00';
-        $debits = '0.00';
+        $ticketAmount = 0;
         $daily = [];
 
         foreach ($transactions as $tx) {
-            $amount = $tx->getAmount() ?? '0.00';
-            $source = $tx->getSource();
-            $type = $tx->getType();
-
-            if ($type === WalletTransaction::TYPE_CREDIT) {
-                $credits = bcadd($credits, $amount, 2);
-            } else {
-                $debits = bcadd($debits, $amount, 2);
+            if ($tx->getSource() !== WalletTransaction::SOURCE_RESERVATION_PAYMENT) {
+                continue;
             }
-
-            if ($source === WalletTransaction::SOURCE_RESERVATION_PAYMENT) {
-                $sales = bcadd($sales, $amount, 2);
-            } elseif ($source === WalletTransaction::SOURCE_REFUND) {
-                $refunds = bcadd($refunds, $amount, 2);
-            } elseif ($source === WalletTransaction::SOURCE_TICKET_NO_SHOW) {
-                $noShows = bcadd($noShows, $amount, 2);
-            } elseif ($source === WalletTransaction::SOURCE_WITHDRAWAL_COMPLETED) {
-                $withdrawn = bcadd($withdrawn, $amount, 2);
+            $amount = $tx->getAmount();
+            if ($amount === null || bccomp((string) (int) $amount, $amount, 2) !== 0) {
+                throw new \LogicException('Le ledger contient un montant de billet absent ou non entier.');
             }
-
+            $ticketAmount += (int) $amount;
             $day = $tx->getCreatedAt()?->format('Y-m-d');
             if ($day) {
-                if (!isset($daily[$day])) {
-                    $daily[$day] = '0.00';
-                }
-                if ($source === WalletTransaction::SOURCE_RESERVATION_PAYMENT) {
-                    $daily[$day] = bcadd($daily[$day], $amount, 2);
-                } elseif ($source === WalletTransaction::SOURCE_REFUND || $source === WalletTransaction::SOURCE_TICKET_NO_SHOW) {
-                    $daily[$day] = bcsub($daily[$day], $amount, 2);
-                }
+                $daily[$day] = ($daily[$day] ?? 0) + (int) $amount;
             }
-        }
-
-        // "earned" est la vente nette réellement conservée par l'agence.
-        // Il est dérivé du ledger agence : frais plateforme déjà retirés à l'entrée,
-        // remboursements et no-show ensuite débités du portefeuille.
-        $netEarned = bcsub(bcsub($sales, $refunds, 2), $noShows, 2);
-        if (bccomp($netEarned, '0.00', 2) < 0) {
-            $netEarned = '0.00';
         }
 
         $tripStats = $this->tripStats($agency, $from, $to);
@@ -104,32 +72,31 @@ class PartnerAnalyticsController extends AbstractController
 
         ksort($daily);
 
+        $finance = [
+            'ticketAmount' => $ticketAmount,
+            'currency' => 'XAF',
+        ];
+        if ($this->isCurrentAgencyAdmin()) {
+            $finance['wallet'] = [
+                'available' => $this->toXafInteger($wallet->getAvailableBalance()),
+                'blocked' => $this->toXafInteger($wallet->getBlockedBalance()),
+                'reserved' => $this->toXafInteger($wallet->getReservedBalance()),
+                'total' => $this->toXafInteger($wallet->getTotalBalance()),
+            ];
+        }
+
         return $this->json([
             'period' => [
                 'from' => $from->format('c'),
                 'to' => $to->format('c'),
             ],
-            'finance' => [
-                'salesNetOfPlatformFee' => $sales,
-                'refunds' => $refunds,
-                'noShowLoss' => $noShows,
-                'netEarned' => $netEarned,
-                'withdrawn' => $withdrawn,
-                'ledgerCredits' => $credits,
-                'ledgerDebits' => $debits,
-                'wallet' => [
-                    'available' => $wallet->getAvailableBalance(),
-                    'blocked' => $wallet->getBlockedBalance(),
-                    'reserved' => $wallet->getReservedBalance(),
-                    'total' => $wallet->getTotalBalance(),
-                ],
-            ],
+            'finance' => $finance,
             'operations' => [
                 'trips' => $tripStats,
                 'tickets' => $ticketStats,
                 'fillRate' => $fillRate,
             ],
-            'dailyNetSales' => $daily,
+            'dailyTicketAmount' => $daily,
         ]);
     }
 
@@ -143,7 +110,7 @@ class PartnerAnalyticsController extends AbstractController
         [$from, $to] = $this->dateRange($request);
 
         $rows = $this->em->getRepository(Ticket::class)->createQueryBuilder('tk')
-            ->select('IDENTITY(t.agency) as agencyId, t.departureCity as departure, t.arrivalCity as arrival, COUNT(tk.id) as tickets, COALESCE(SUM(tk.settlementAmount), 0) as revenue')
+            ->select('t.departureCity as departure, t.arrivalCity as arrival, COUNT(tk.id) as tickets, COALESCE(SUM(tk.ticketAmount), 0) as ticketAmount')
             ->join('tk.reservation', 'r')
             ->join('r.trip', 't')
             ->where('t.agency = :agency')
@@ -162,9 +129,8 @@ class PartnerAnalyticsController extends AbstractController
             'departure' => $row['departure'],
             'arrival' => $row['arrival'],
             'tickets' => (int) $row['tickets'],
-            // Montant net revenant à l'agence, issu du settlement du billet.
-            // Le frais plateforme de 500 FCFA n'est donc pas inclus.
-            'revenue' => (string) ($row['revenue'] ?? '0.00'),
+            'ticketAmount' => (int) ($row['ticketAmount'] ?? 0),
+            'currency' => 'XAF',
         ], $rows));
     }
 
@@ -269,5 +235,29 @@ class PartnerAnalyticsController extends AbstractController
         $user = $this->getUser();
         if (!$user instanceof User) return null;
         return $this->em->getRepository(Agent::class)->findOneBy(['user' => $user])?->getAgency();
+    }
+
+    private function isCurrentAgencyAdmin(): bool
+    {
+        $user = $this->getUser();
+        if (!$user instanceof User) {
+            return false;
+        }
+
+        return $this->em->getRepository(Agent::class)->findOneBy(['user' => $user])?->getAgentRole() === 'admin_agence';
+    }
+
+    private function toXafInteger(?string $amount): int
+    {
+        if ($amount === null || !preg_match('/^-?[0-9]+(?:\\.00)?$/', $amount)) {
+            throw new \LogicException('Un montant monétaire non entier XAF est présent dans le wallet.');
+        }
+
+        $integer = (int) $amount;
+        if (bccomp((string) $integer, $amount, 2) !== 0) {
+            throw new \LogicException('Un montant monétaire non entier XAF est présent dans le wallet.');
+        }
+
+        return $integer;
     }
 }

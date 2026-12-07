@@ -7,6 +7,7 @@ use App\Entity\Ticket;
 use App\Entity\Trip;
 use App\Entity\User;
 use App\Entity\Reservation;
+use App\Dto\Partner\AgencyRecentBookingDto;
 use App\Repository\AgentRepository;
 use App\Repository\TicketRepository;
 use App\Repository\TripRepository;
@@ -124,8 +125,8 @@ class StatisticsController extends AbstractController
                 'total' => $tripsInProgress + $tripsCompleted + $tripsCancelled,
             ],
             'revenue' => [
-                'amount' => round($revenue, 2),
-                'currency' => 'FCFA',
+                'ticketAmount' => $revenue,
+                'currency' => 'XAF',
                 'change' => $revenueChange,
             ],
             'kpis' => [
@@ -133,7 +134,7 @@ class StatisticsController extends AbstractController
                 'ticketsChange' => $ticketsChangePct,
                 'tripsInProgress' => $tripsInProgress,
                 'tripsCompleted' => $tripsCompleted,
-                'revenue' => round($revenue, 2),
+                'ticketAmount' => $revenue,
                 'revenueChange' => $revenueChange,
             ],
         ], 200);
@@ -193,7 +194,7 @@ class StatisticsController extends AbstractController
             'overview' => [
                 'totalTrips' => $totalTrips,
                 'totalTickets' => $totalTickets,
-                'totalRevenue' => round($totalRevenue, 2),
+                'ticketAmount' => $totalRevenue,
                 'totalAgents' => $totalAgents,
                 'averageFillRate' => round($averageFillRate, 2) . '%',
             ],
@@ -253,7 +254,7 @@ class StatisticsController extends AbstractController
                 $stats[] = [
                     'period' => $periodStart->format('Y-m-d'),
                     'ticketsValidated' => $ticketsValidated,
-                    'revenue' => round($revenue, 2),
+                    'ticketAmount' => $revenue,
                 ];
             }
         }
@@ -309,7 +310,7 @@ class StatisticsController extends AbstractController
                 'passengerCount' => $totalCount,
                 'boardedCount' => $boardedCount,
                 'fillRate' => $totalCount > 0 ? round(($boardedCount / $totalCount) * 100, 2) : 0,
-                'revenue' => round($this->calculateTripRevenue($trip), 2),
+                'ticketAmount' => $this->calculateTripRevenue($trip),
             ];
         }, $trips);
 
@@ -348,32 +349,13 @@ class StatisticsController extends AbstractController
 
         $reservations = $qb->getQuery()->getResult();
 
-        $bookingsData = array_map(function (Reservation $reservation) {
-            $trip = $reservation->getTrip();
-
-            // Recherche du ticket lié
-            $ticket = $this->ticketRepository->findOneBy(['reservation' => $reservation]);
-
-            return [
-                'id' => $reservation->getId(),
-                'passengerName' => $ticket?->getPassengerName() ?? 'N/A',
-                'passengerPhone' => $ticket?->getPassengerPhone() ?? 'N/A',
-                'route' => $trip->getDepartureCity() . ' → ' . $trip->getArrivalCity(),
-                'departureCity' => $trip->getDepartureCity(),
-                'arrivalCity' => $trip->getArrivalCity(),
-                'departureTime' => $trip->getDepartureTime()?->format('c'),
-                'estimatedArrivalTime' => $trip->getEstimatedArrivalTime()?->format('c'),
-                'seatNumber' => $ticket?->getSeatNumber() ?? 'N/A',
-                'ticketCode' => $ticket?->getQrCodeToken() ?? 'N/A',
-                'price' => round($reservation->getTotalAmount(), 2),
-                'currency' => 'FCFA',
-                'paymentStatus' => $reservation->getPaymentStatus(),
-                'paymentMethod' => $reservation->getPaymentMethod() ?? 'N/A',
-                'ticketStatus' => $ticket?->getStatus() ?? 'pending',
-                'bookingDate' => $reservation->getCreatedAt()?->format('c'),
-                'createdAt' => $reservation->getCreatedAt()?->format('Y-m-d H:i:s'),
-            ];
-        }, $reservations);
+        $bookingsData = array_map(
+            fn(Reservation $reservation) => AgencyRecentBookingDto::fromReservation(
+                $reservation,
+                $this->ticketRepository->findOneBy(['reservation' => $reservation])
+            )->toArray(),
+            $reservations
+        );
 
         return new JsonResponse($bookingsData, 200);
     }
@@ -432,32 +414,29 @@ class StatisticsController extends AbstractController
      * même réservation (sinon une réservation à 3 passagers, tous validés
      * par le même agent, verrait son montant triplé).
      */
-    private function calculateRevenueByAgent(Agent $agent, \DateTime $start, \DateTime $end): float
+    private function calculateRevenueByAgent(Agent $agent, \DateTime $start, \DateTime $end): int
     {
         $tickets = $this->ticketRepository->findValidatedByAgentWithinPeriod($agent, $start, $end);
 
-        $countedReservationIds = [];
-        $sum = 0.0;
+        $sum = 0;
         foreach ($tickets as $ticket) {
             $reservation = $ticket->getReservation();
             if (!$reservation || $reservation->getPaymentStatus() !== 'paye') {
                 continue;
             }
-            $reservationId = $reservation->getId();
-            if (isset($countedReservationIds[$reservationId])) {
-                continue;
+            if ($ticket->getTicketAmount() === null) {
+                throw new \LogicException('Un snapshot ticket_amount est requis pour calculer les statistiques de l’agent.');
             }
-            $countedReservationIds[$reservationId] = true;
-            $sum += (float) $reservation->getTotalAmount();
+            $sum += $ticket->getTicketAmount();
         }
 
         return $sum;
     }
 
-    private function calculateRevenueByAgency(\App\Entity\Agency $agency, \DateTime $start, \DateTime $end): float
+    private function calculateRevenueByAgency(\App\Entity\Agency $agency, \DateTime $start, \DateTime $end): int
     {
         $qb = $this->em->createQueryBuilder()
-            ->select('SUM(r.totalAmount)')
+            ->select('COALESCE(SUM(r.ticketAmount), 0)')
             ->from('App\Entity\Reservation', 'r')
             ->join('r.trip', 't')
             ->where('t.agency = :agency')
@@ -469,7 +448,7 @@ class StatisticsController extends AbstractController
             ->setParameter('start', $start)
             ->setParameter('end', $end);
 
-        return (float)$qb->getQuery()->getSingleScalarResult() ?? 0;
+        return (int) $qb->getQuery()->getSingleScalarResult();
     }
 
     private function calculateAverageBusFillRate(\App\Entity\Agency $agency, \DateTime $start, \DateTime $end): float
@@ -502,23 +481,20 @@ class StatisticsController extends AbstractController
      *     toute réservation multi-passagers.
      * On ne compte maintenant chaque réservation payée qu'une seule fois.
      */
-    private function calculateTripRevenue(Trip $trip): float
+    private function calculateTripRevenue(Trip $trip): int
     {
         $tickets = $this->ticketRepository->findTicketsByTrip($trip);
 
-        $countedReservationIds = [];
-        $sum = 0.0;
+        $sum = 0;
         foreach ($tickets as $ticket) {
             $reservation = $ticket->getReservation();
             if (!$reservation || $reservation->getPaymentStatus() !== 'paye') {
                 continue;
             }
-            $reservationId = $reservation->getId();
-            if (isset($countedReservationIds[$reservationId])) {
-                continue;
+            if ($ticket->getTicketAmount() === null) {
+                throw new \LogicException('Un snapshot ticket_amount est requis pour calculer les statistiques du trajet.');
             }
-            $countedReservationIds[$reservationId] = true;
-            $sum += (float) $reservation->getTotalAmount();
+            $sum += $ticket->getTicketAmount();
         }
 
         return $sum;

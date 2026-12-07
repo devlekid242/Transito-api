@@ -7,6 +7,7 @@ use App\Entity\Notification;
 use App\Entity\Ticket;
 use App\Entity\Trip;
 use App\Entity\User;
+use App\Dto\Agent\AgentManifestTicketDto;
 use App\Repository\AgentRepository;
 use App\Repository\TicketRepository;
 use Doctrine\ORM\EntityManagerInterface;
@@ -227,7 +228,8 @@ final class AgentOperationsController extends AbstractController
             'departureTime' => $trip->getDepartureTime()?->format('c'),
             'estimatedArrivalTime' => $trip->getEstimatedArrivalTime()?->format('c'),
             'status' => $trip->getStatus(),
-            'price' => $trip->getPrice(),
+            'ticketAmount' => $this->priceAsXafInteger($trip),
+            'currency' => 'XAF',
             'seatsReserved' => $trip->getSeatsReserved(),
             'bus' => [
                 'id' => $trip->getBus()?->getId(),
@@ -239,16 +241,21 @@ final class AgentOperationsController extends AbstractController
 
     private function ticketPayload(Ticket $ticket): array
     {
-        return [
-            'id' => $ticket->getId(),
-            'code' => 'TKT-' . $ticket->getId(),
-            'passengerName' => $ticket->getPassengerName(),
-            'passengerPhone' => $ticket->getPassengerPhone(),
-            'seatNumber' => $ticket->getSeatNumber(),
-            'status' => $ticket->getStatus(),
-            'settlementAmount' => $ticket->getSettlementAmount(),
-            'validatedAt' => $ticket->getValidatedAt()?->format('c'),
-            'validatedByAgentId' => $ticket->getValidatedByAgent()?->getId(),
-        ];
+        return AgentManifestTicketDto::fromTicket($ticket)->toArray();
+    }
+
+    private function priceAsXafInteger(Trip $trip): int
+    {
+        $price = $trip->getPrice();
+        if ($price === null || !preg_match('/^[0-9]+(?:\\.00)?$/', $price)) {
+            throw new \LogicException('Le prix du trajet doit être un montant entier XAF.');
+        }
+
+        $integer = (int) $price;
+        if (bccomp((string) $integer, $price, 2) !== 0) {
+            throw new \LogicException('Le prix du trajet doit être un montant entier XAF.');
+        }
+
+        return $integer;
     }
 }

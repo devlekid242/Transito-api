@@ -705,14 +705,11 @@ class AdminReservationController extends AbstractController
             }
 
             if ($wasPaid) {
-                $refundAmount = bcsub(
-                    (string) $reservation->getTotalAmount(),
-                    number_format(WalletService::PLATFORM_FEE, 2, '.', ''),
-                    2,
-                );
-                if (bccomp($refundAmount, '0.00', 2) < 0) {
-                    $refundAmount = '0.00';
+                $ticketAmount = $reservation->getTicketAmount();
+                if ($ticketAmount === null) {
+                    throw new \RuntimeException('Le snapshot ticket_amount est requis pour créer ce remboursement.');
                 }
+                $refundAmount = $ticketAmount . '.00';
                 $paymentLog = (new PaymentLog())
                     ->setReservation($reservation)
                     ->setAmount($refundAmount)

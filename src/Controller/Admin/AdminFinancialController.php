@@ -21,7 +21,6 @@ use App\Repository\WalletTransactionRepository;
 use App\Repository\RefundRequestRepository;
 use App\Repository\TicketRepository;
 use App\Repository\UserRepository;
-use App\Service\WalletService;
 use App\Service\FinancialReconciliationService;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
@@ -1494,7 +1493,10 @@ class AdminFinancialController extends AbstractController
     {
         // On retire SUM(r.commissionAmount) pour sélectionner uniquement le CA et le nombre de transactions
         $query = $this->reservationRepository->createQueryBuilder('r')
-            ->select('a.name as agency, SUM(r.totalAmount) as ca, COUNT(r.id) as transactions')
+            ->select(
+                'a.name as agency, SUM(r.ticketAmount) as ca, SUM(r.serviceFeeAmount) as commission, ' .
+                'COUNT(r.id) as transactions, SUM(CASE WHEN r.ticketAmount IS NULL OR r.serviceFeeAmount IS NULL THEN 1 ELSE 0 END) as missingSnapshots'
+            )
             ->join('r.trip', 't')
             ->join('t.agency', 'a')
             ->where('r.createdAt BETWEEN :start AND :end')
@@ -1508,25 +1510,24 @@ class AdminFinancialController extends AbstractController
         $results = $query->getQuery()->getResult();
 
         $financialDetail = [];
-        $fixedCommissionPerReservation = WalletService::PLATFORM_FEE; // Platform fee per reservation
 
         foreach ($results as $row) {
-            $ca = (float) ($row['ca'] ?? 0);
+            $snapshotComplete = (int) ($row['missingSnapshots'] ?? 0) === 0;
+            $ca = $snapshotComplete && $row['ca'] !== null ? (int) $row['ca'] : null;
+            $commission = $snapshotComplete && $row['commission'] !== null ? (int) $row['commission'] : null;
             $transactions = (int) ($row['transactions'] ?? 0);
-
-            // Calcul dynamique : 500 FCFA * nombre de transactions
-            $commission = $transactions * $fixedCommissionPerReservation;
-
-            $netRevenue = $ca - $commission;
-            $margin = $ca > 0 ? round(($netRevenue / $ca) * 100, 2) : 0;
+            $margin = $ca !== null && $commission !== null && ($ca + $commission) > 0
+                ? round(($ca / ($ca + $commission)) * 100, 2)
+                : null;
 
             $financialDetail[] = [
                 'agency' => $row['agency'],
                 'ca' => $ca,
                 'commission' => $commission,
-                'netRevenue' => $netRevenue,
+                'netRevenue' => $ca,
                 'margin' => $margin,
                 'transactions' => $transactions,
+                'snapshotComplete' => $snapshotComplete,
             ];
         }
 
