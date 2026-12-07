@@ -122,12 +122,11 @@ class Agency
     #[Groups(['agency:read'])]
     private bool $isVerified = false;
 
-    // Taux de commission (%) prélevé par la plateforme sur chaque paiement encaissé
-    // pour le compte de cette agence. Utilisé par WalletService pour calculer le
-    // montant net crédité sur le portefeuille de l'agence.
+    /**
+     * @deprecated Retained for legacy database compatibility; pricing and revenue
+     * are based on reservation snapshots and never use this rate.
+     */
     #[ORM\Column(name: 'commission_rate', type: Types::DECIMAL, precision: 5, scale: 2, options: ['default' => '10.00'])]
-    #[Assert\PositiveOrZero(message: "Le taux de commission doit être positif ou nul.")]
-    #[Groups(['agency:read', 'agency:write'])]
     private string $commissionRate = '10.00';
 
 

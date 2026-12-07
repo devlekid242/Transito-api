@@ -89,7 +89,15 @@ class AdminTripController extends AbstractController
             ->leftJoin('t.agency', 'a')
             ->leftJoin('t.bus', 'b')
             ->leftJoin('t.reservations', 'r')
-            ->select('t', 'a', 'b', 'COUNT(r.id) as reservationCount', 'SUM(CASE WHEN r.paymentStatus = :confirmedStatus THEN 1 ELSE 0 END) as confirmedReservations')
+            ->select(
+                't',
+                'a',
+                'b',
+                'COUNT(r.id) as reservationCount',
+                'SUM(CASE WHEN r.paymentStatus = :confirmedStatus THEN 1 ELSE 0 END) as confirmedReservations',
+                'COALESCE(SUM(CASE WHEN r.paymentStatus = :confirmedStatus THEN r.ticketAmount ELSE 0 END), 0) as ticketAmount',
+                'COALESCE(SUM(CASE WHEN r.paymentStatus = :confirmedStatus THEN r.serviceFeeAmount ELSE 0 END), 0) as platformRevenue',
+            )
             ->groupBy('t.id', 'a.id', 'b.id')
             ->orderBy('t.departureTime', 'DESC')
             ->setFirstResult($offset)
@@ -356,6 +364,7 @@ class AdminTripController extends AbstractController
         $totalTrips = count($trips);
         $totalPassengers = 0;
         $totalRevenue = 0;
+        $platformRevenue = 0;
         $completedTrips = 0;
         $scheduledTrips = 0;
         $inProgressTrips = 0;
@@ -376,7 +385,9 @@ class AdminTripController extends AbstractController
             if ($status === 'IN_PROGRESS') $inProgressTrips++;
 
             $totalPassengers += $trip->getSeatsReserved();
-            $totalRevenue += $trip->getPrice() * $trip->getSeatsReserved();
+            $snapshots = $this->reservationRepository->getPaidSnapshotTotalsByTrip($trip);
+            $totalRevenue += $snapshots['ticketAmount'];
+            $platformRevenue += $snapshots['serviceFeeAmount'];
         }
 
         $todayTrips = $this->tripRepository->createQueryBuilder('t')
@@ -396,6 +407,7 @@ class AdminTripController extends AbstractController
                 'cancelled' => $totalTrips - $scheduledTrips - $inProgressTrips - $completedTrips,
                 'totalPassengers' => $totalPassengers,
                 'totalRevenue' => $totalRevenue,
+                'platformRevenue' => $platformRevenue,
                 'todayVolume' => count($todayTrips),
             ],
         ]);
@@ -428,9 +440,9 @@ class AdminTripController extends AbstractController
         $arrivalTime = $trip->getEstimatedArrivalTime();
         $arrivalHour = $trip->getArrivalTimeOfDay()?->format('H:i') ?? $arrivalTime?->format('H:i');
         
-        $price = $trip->getPrice() ? (float) $trip->getPrice() : 0;
         $reservationCount = (int) ($tripData['reservationCount'] ?? 0);
-        $revenue = $price * $bookedSeats;
+        $ticketAmount = (int) ($tripData['ticketAmount'] ?? 0);
+        $platformRevenue = (int) ($tripData['platformRevenue'] ?? 0);
 
         return [
             'id' => $trip->getId(),
@@ -450,7 +462,9 @@ class AdminTripController extends AbstractController
             'bookedSeats' => $bookedSeats,
             'totalSeats' => $capacity,
             'fillRate' => $fillRate,
-            'revenue' => $revenue,
+            'ticketAmount' => $ticketAmount,
+            'revenue' => $ticketAmount,
+            'platformRevenue' => $platformRevenue,
             'status' => $status,
         ];
     }
@@ -477,10 +491,7 @@ class AdminTripController extends AbstractController
         $availableSeats = max(0, $capacity - $bookedSeats);
         $fillRate = $capacity > 0 ? round(($bookedSeats * 100) / $capacity, 2) : 0;
         
-        $price = $trip->getPrice() ? (float) $trip->getPrice() : 0;
-        $revenue = $price * $bookedSeats;
-        $commissionRate = $agency ? (float) $agency->getCommissionRate() : 10.0;
-        $commission = $revenue * ($commissionRate / 100);
+        $financialTotals = $this->reservationRepository->getPaidSnapshotTotalsByTrip($trip);
         
         // Calculate duration
         $duration = 'N/A';
@@ -523,9 +534,10 @@ class AdminTripController extends AbstractController
             'totalSeats' => $capacity,
             'bookedSeats' => $bookedSeats,
             'availableSeats' => $availableSeats,
-            'price' => $price,
-            'revenue' => $revenue,
-            'commission' => $commission,
+            'price' => $trip->getPrice(),
+            'ticketAmount' => $financialTotals['ticketAmount'],
+            'revenue' => $financialTotals['ticketAmount'],
+            'platformRevenue' => $financialTotals['serviceFeeAmount'],
             'fillRate' => $fillRate,
             'status' => $status,
             'boardingPoints' => $this->getBoardingPoints($trip),

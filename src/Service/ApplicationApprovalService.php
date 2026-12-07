@@ -73,7 +73,6 @@ class ApplicationApprovalService
             $agency->setCity($application->getCity());
             $agency->setLegalRepresentative($dto->legalRepresentativeOverride ?? $application->getLegalRepresentative());
             $agency->setStatus('active');
-            $agency->setCommissionRate('10.00'); // commissionRate est un string (DECIMAL), pas un float
             $agency->setIsVerified(true);
 
             $this->em->persist($agency);

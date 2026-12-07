@@ -141,11 +141,13 @@ class TripRepository extends ServiceEntityRepository
     public function getTopRoutesByAgency($agency, int $limit = 5): array
     {
         return $this->createQueryBuilder('t')
-            ->select("CONCAT(t.departureCity, CONCAT(' -> ', t.arrivalCity)) as route, COUNT(t.id) as reservationCount, SUM(t.price * t.seatsReserved) as totalRevenue, AVG((t.seatsReserved * 100) / b.capacity) as fillRate")
+            ->select("CONCAT(t.departureCity, CONCAT(' -> ', t.arrivalCity)) as route, COUNT(r.id) as reservationCount, COALESCE(SUM(r.ticketAmount), 0) as totalRevenue, COALESCE(SUM(r.serviceFeeAmount), 0) as platformRevenue, AVG((t.seatsReserved * 100) / b.capacity) as fillRate")
             ->join('t.bus', 'b')
+            ->leftJoin('t.reservations', 'r', 'WITH', 'r.paymentStatus = :paidStatus')
             ->where('t.agency = :agency')
             ->andWhere('b.capacity > 0')
             ->setParameter('agency', $agency)
+            ->setParameter('paidStatus', 'paye')
             ->groupBy('t.departureCity', 't.arrivalCity')
             ->orderBy('totalRevenue', 'DESC')
             ->setMaxResults($limit)

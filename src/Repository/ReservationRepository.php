@@ -197,7 +197,7 @@ class ReservationRepository extends ServiceEntityRepository
     /**
      * Get total revenue by agency.
      */
-    public function getTotalRevenueByAgency($agency, \DateTimeInterface $startDate = null, \DateTimeInterface $endDate = null): float
+    public function getTotalRevenueByAgency($agency, \DateTimeInterface $startDate = null, \DateTimeInterface $endDate = null): int
     {
         $qb = $this->createQueryBuilder('r')
             ->join('r.trip', 't')
@@ -214,11 +214,53 @@ class ReservationRepository extends ServiceEntityRepository
             $qb->andWhere('r.createdAt <= :endDate')->setParameter('endDate', $endDate);
         }
 
-        $result = $qb->select('SUM(r.totalAmount) as total')
+        $result = $qb->select('COALESCE(SUM(r.ticketAmount), 0) as total')
             ->getQuery()
             ->getSingleScalarResult();
 
-        return (float) ($result ?? 0);
+        return (int) $result;
+    }
+
+    public function getPlatformServiceFeesByAgency($agency, \DateTimeInterface $startDate = null, \DateTimeInterface $endDate = null): int
+    {
+        $qb = $this->createQueryBuilder('r')
+            ->join('r.trip', 't')
+            ->where('t.agency = :agency')
+            ->andWhere('r.paymentStatus = :status')
+            ->setParameter('agency', $agency)
+            ->setParameter('status', 'paye');
+
+        if ($startDate) {
+            $qb->andWhere('r.createdAt >= :startDate')->setParameter('startDate', $startDate);
+        }
+        if ($endDate) {
+            $qb->andWhere('r.createdAt <= :endDate')->setParameter('endDate', $endDate);
+        }
+
+        return (int) $qb->select('COALESCE(SUM(r.serviceFeeAmount), 0)')
+            ->getQuery()
+            ->getSingleScalarResult();
+    }
+
+    /**
+     * @return array{ticketAmount:int,serviceFeeAmount:int}
+     */
+    public function getPaidSnapshotTotalsByTrip(\App\Entity\Trip $trip): array
+    {
+        $totals = $this->createQueryBuilder('r')
+            ->select('COALESCE(SUM(r.ticketAmount), 0) AS ticketAmount')
+            ->addSelect('COALESCE(SUM(r.serviceFeeAmount), 0) AS serviceFeeAmount')
+            ->where('r.trip = :trip')
+            ->andWhere('r.paymentStatus = :status')
+            ->setParameter('trip', $trip)
+            ->setParameter('status', 'paye')
+            ->getQuery()
+            ->getSingleResult();
+
+        return [
+            'ticketAmount' => (int) $totals['ticketAmount'],
+            'serviceFeeAmount' => (int) $totals['serviceFeeAmount'],
+        ];
     }
 
     /**

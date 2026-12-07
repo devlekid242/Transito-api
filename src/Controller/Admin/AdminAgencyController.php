@@ -223,7 +223,6 @@ class AdminAgencyController extends AbstractController
             'mapUrl',
             'description',
             'status',
-            'commissionRate',
         ];
 
         foreach ($fields as $field) {
@@ -238,9 +237,6 @@ class AdminAgencyController extends AbstractController
         // Set defaults
         if (!isset($data['status'])) {
             $agency->setStatus('pending');
-        }
-        if (!isset($data['commissionRate'])) {
-            $agency->setCommissionRate('10.00');
         }
         if (!isset($data['ratingCache'])) {
             $agency->setRatingCache('0.00');
@@ -365,7 +361,6 @@ class AdminAgencyController extends AbstractController
             'mapUrl',
             'description',
             'status',
-            'commissionRate',
             'ratingCache',
         ];
 
@@ -412,9 +407,6 @@ class AdminAgencyController extends AbstractController
         $notificationDetails = [];
         if (array_key_exists('status', $data)) {
             $notificationDetails[] = sprintf('Statut: %s', $data['status']);
-        }
-        if (array_key_exists('commissionRate', $data)) {
-            $notificationDetails[] = sprintf('Commission: %s%%', $data['commissionRate']);
         }
         if (!empty($notificationDetails)) {
             $this->adminNotificationService->notifyEvent(
@@ -603,6 +595,7 @@ class AdminAgencyController extends AbstractController
         // Get reservations stats
         $reservationsCount = $this->reservationRepository->countReservationsByAgency($agency, $startDate, $endDate);
         $totalRevenue = $this->reservationRepository->getTotalRevenueByAgency($agency, $startDate, $endDate);
+        $platformRevenue = $this->reservationRepository->getPlatformServiceFeesByAgency($agency, $startDate, $endDate);
         $fillRate = $this->reservationRepository->getAverageFillRateByAgency($agency);
         $cancellationRate = $this->reservationRepository->getCancellationRateByAgency($agency);
 
@@ -625,7 +618,8 @@ class AdminAgencyController extends AbstractController
                     'tripsCount' => $tripsCount,
                     'activeTripsCount' => $activeTripsCount,
                     'reservationsCount' => $reservationsCount,
-                    'totalRevenue' => (float) $totalRevenue,
+                    'totalRevenue' => $totalRevenue,
+                    'platformRevenue' => $platformRevenue,
                     'fillRate' => round((float) $fillRate, 2),
                     'cancellationRate' => round((float) $cancellationRate, 2),
                     'rating' => (float) ($agency->getRatingCache() ?? 0),
@@ -634,7 +628,6 @@ class AdminAgencyController extends AbstractController
                     'balance' => $balance,
                     'reservedBalance' => $reservedBalance,
                     'availableBalance' => $balance - $reservedBalance,
-                    'commissionRate' => (float) $agency->getCommissionRate(),
                 ],
                 'topRoutes' => array_map([$this, 'normalizeRoute'], $topRoutes),
                 'recentReservations' => array_map([$this, 'normalizeReservation'], $recentReservations),
@@ -1097,7 +1090,6 @@ class AdminAgencyController extends AbstractController
             'status' => $agency->getStatus(),
             'ratingCache' => $agency->getRatingCache(),
             'city' => $agency->getCity(),
-            'commissionRate' => $agency->getCommissionRate(),
             'createdAt' => $agency->getCreatedAt()?->format(\DateTimeInterface::ATOM),
             'payoutMsisdn' => $agency->getPayoutMsisdn(),
             'pendingPayoutMsisdn' => $agency->getPendingPayoutMsisdn(),
@@ -1252,7 +1244,8 @@ class AdminAgencyController extends AbstractController
         return [
             'route' => $routeData['route'] ?? '',
             'reservationsCount' => $routeData['reservationCount'] ?? 0,
-            'totalRevenue' => (float) ($routeData['totalRevenue'] ?? 0),
+            'totalRevenue' => (int) ($routeData['totalRevenue'] ?? 0),
+            'platformRevenue' => (int) ($routeData['platformRevenue'] ?? 0),
             'fillRate' => round((float) ($routeData['fillRate'] ?? 0), 1),
         ];
     }
