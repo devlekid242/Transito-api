@@ -65,6 +65,19 @@ final class XafIntegerMysqlIntegrationTest extends KernelTestCase
         $this->entityManager->persist($withdrawal);
         $this->entityManager->flush();
 
+        $legacyReservation = (new Reservation())
+            ->setUser($this->user)
+            ->setTrip($this->trip)
+            ->setPaymentPhone($this->user->getPhoneNumber())
+            ->setPaymentMethod('MTN_MOMO_COG');
+        $this->entityManager->persist($legacyReservation);
+        $this->entityManager->flush();
+        $legacyReservationId = $legacyReservation->getId();
+        $this->entityManager->getConnection()->executeStatement(
+            'UPDATE reservations SET total_amount_legacy = :amount, total_amount = NULL WHERE id = :id',
+            ['amount' => '10938.00', 'id' => $legacyReservationId],
+        );
+
         $transaction = (new WalletTransaction())
             ->setWallet($wallet)
             ->setType(WalletTransaction::TYPE_CREDIT)
@@ -90,6 +103,7 @@ final class XafIntegerMysqlIntegrationTest extends KernelTestCase
         $reloadedTransaction = $this->entityManager->find(WalletTransaction::class, $transactionId);
         $reloadedReservation = $this->entityManager->find(Reservation::class, $reservationId);
         $reloadedWithdrawal = $this->entityManager->find(WithdrawalRequest::class, $withdrawalId);
+        $reloadedLegacyReservation = $this->entityManager->find(Reservation::class, $legacyReservationId);
 
         self::assertSame(12_345, $reloadedWallet->getAvailableBalance());
         self::assertSame(2_345, $reloadedWallet->getBlockedBalance());
@@ -103,6 +117,7 @@ final class XafIntegerMysqlIntegrationTest extends KernelTestCase
         self::assertSame(500, $reloadedReservation->getServiceFeeAmount());
         self::assertSame(438, $reloadedReservation->getGatewayFeeAmount());
         self::assertSame(10_938, $reloadedReservation->getTotalAmountXaf());
+        self::assertSame(10_938, $reloadedLegacyReservation->getTotalAmount());
         self::assertSame(
             $reloadedReservation->getTotalAmountXaf(),
             $reloadedReservation->getTicketAmount()
@@ -124,6 +139,7 @@ final class XafIntegerMysqlIntegrationTest extends KernelTestCase
             $reloadedTransaction->getBalanceAfter(),
             $reloadedReservation->getTicketAmount(),
             $reloadedReservation->getTotalAmountXaf(),
+            $reloadedLegacyReservation->getTotalAmount(),
             $reloadedWithdrawal->getAmount(),
         ] as $amount) {
             self::assertIsInt($amount);
