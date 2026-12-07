@@ -15,8 +15,11 @@ use App\Service\AuditLogger;
 use App\Service\NotificationBroadcastService;
 use App\Service\WalletService;
 use App\Service\PaymentSettlementService;
+use App\Service\MomoFeeService;
 use App\Service\RescheduleService;
 use App\Service\MobileMoney\MobileMoneyGatewayFactory;
+use App\Service\MobileMoney\PaymentProviderResolver;
+use App\Enum\PaymentProvider;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -41,6 +44,8 @@ class PaymentController extends AbstractController
         private AuditLogger $auditLogger,
         private RescheduleService $rescheduleService,
         private MobileMoneyGatewayFactory $mobileMoneyGatewayFactory,
+        private PaymentProviderResolver $providerResolver,
+        private MomoFeeService $momoFeeService,
         private PaymentSettlementService $paymentSettlementService,
         private RateLimiterFactoryInterface $paymentConfirmUserLimiter,
         private LoggerInterface $logger,
@@ -76,7 +81,7 @@ class PaymentController extends AbstractController
 
         $data = json_decode($request->getContent(), true) ?? [];
         $reservationId = $data['reservationId'] ?? $data['reservation_id'] ?? null;
-        $method = $data['paymentMethod'] ?? $data['payment_method'] ?? 'Mobile Money';
+        $requestedMethod = $data['paymentMethod'] ?? $data['payment_method'] ?? null;
         $idempotencyKey = trim((string) $request->headers->get('Idempotency-Key', ''));
         if ($idempotencyKey !== '' && !preg_match('/^[A-Za-z0-9._:-]{8,100}$/', $idempotencyKey)) {
             return new JsonResponse(['error' => 'Idempotency-Key invalide.'], 400);
@@ -106,6 +111,14 @@ class PaymentController extends AbstractController
                 $connection->rollBack();
                 return new JsonResponse(['error' => 'Vous n’êtes pas autorisé à initier le paiement de cette réservation.'], 403);
             }
+            $provider = $this->providerResolver->tryResolve(
+                is_string($requestedMethod) ? $requestedMethod : $reservation->getPaymentMethod(),
+            );
+            if ($provider === null || !$this->momoFeeService->isOperatorEnabled($provider->value)) {
+                $connection->rollBack();
+                return new JsonResponse(['error' => 'Méthode de paiement invalide ou désactivée.'], 400);
+            }
+            $method = $provider->value;
             try {
                 $reservation->assertPricingSnapshotInvariant();
             } catch (\LogicException) {
@@ -576,7 +589,7 @@ class PaymentController extends AbstractController
                     $latePayment = (new PaymentLog())
                         ->setReservation($reservation)
                         ->setUser($user)
-                        ->setOperator($intent->getOperator())
+                        ->setOperator($this->providerResolver->resolve($intent->getOperator())->value)
                         ->setReference(Uuid4Generator::generate())
                         ->setProviderReference(is_string($providerReference) ? $providerReference : null)
                         ->setAmount($amount)
@@ -700,12 +713,13 @@ class PaymentController extends AbstractController
     public function methods(): JsonResponse
     {
         $methods = [
-            ['id' => 'MTN_MOMO', 'name' => 'MTN Mobile Money'],
-            ['id' => 'AIRTEL_MONEY', 'name' => 'Airtel Money'],
+            ['id' => PaymentProvider::MTN_MOMO_COG->value, 'name' => PaymentProvider::MTN_MOMO_COG->label()],
+            ['id' => PaymentProvider::AIRTEL_COG->value, 'name' => PaymentProvider::AIRTEL_COG->label()],
             ['id' => 'CARD', 'name' => 'Card (Visa/Mastercard)'],
         ];
         return new JsonResponse($methods, 200);
     }
+
 
     /**
      * Liste des transactions de remboursement en attente de traitement par

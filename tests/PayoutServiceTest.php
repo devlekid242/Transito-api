@@ -654,7 +654,15 @@ final class PayoutServiceTest extends TestCase
         $notificationService = $this->createMock(AdminNotificationService::class);
         $walletService = $this->createMock(WalletService::class);
         $momoFeeService = $this->createMock(MomoFeeService::class);
-        $factory = new MobileMoneyGatewayFactory([$gateway], 'dev', 'https://sandbox.invalid', 'sandbox', 'EUR', new NullLogger());
+        $factory = new MobileMoneyGatewayFactory(
+            [$gateway],
+            new \App\Service\MobileMoney\PaymentProviderResolver(),
+            'dev',
+            'https://sandbox.invalid',
+            'sandbox',
+            'EUR',
+            new NullLogger(),
+        );
 
         return [
             new PayoutService(
@@ -666,6 +674,7 @@ final class PayoutServiceTest extends TestCase
                 $momoFeeService,
                 $auditLogger,
                 $notificationService,
+                new \App\Service\MobileMoney\PaymentProviderResolver(),
             ),
             $entityManager,
             $repository,

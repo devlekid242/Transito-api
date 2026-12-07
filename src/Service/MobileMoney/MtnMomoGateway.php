@@ -48,7 +48,7 @@ final class MtnMomoGateway implements MobileMoneyGatewayInterface
 
     public function getOperatorCode(): string
     {
-        return 'MTN_MOMO';
+        return 'MTN_MOMO_COG';
     }
 
     // ------------------------------------------------------------------

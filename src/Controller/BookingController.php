@@ -23,12 +23,15 @@ use App\Service\RescheduleQuoteService;
 use App\Service\RescheduleService;
 use App\Service\PricingService;
 use App\Service\PricingSettingsService;
+use App\Service\MobileMoney\PaymentProviderResolver;
 use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Security\Http\Attribute\IsGranted;
+use App\Security\AgencyAccessVoter;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use App\Repository\ReservationRepository;
@@ -61,6 +64,7 @@ class BookingController extends AbstractController
         private AdminNotificationService $adminNotificationService, // 👈 AJOUTER CETTE LIGNE
         private PricingService $pricingService,
         private PricingSettingsService $pricingSettings,
+        private PaymentProviderResolver $providerResolver,
         private RescheduleService $rescheduleService,
         #[Autowire('%env(int:PAYMENT_RESERVATION_TTL_MINUTES)%')] private int $paymentReservationTtlMinutes,
     ) {}
@@ -204,12 +208,17 @@ class BookingController extends AbstractController
             }
             $seatsReserved = count($occupiedSeats) + $seatsRequested;
 
-            $allowedMethods = array_column($this->momoFeeService->listOperators(true), 'id');
-            $paymentMethod = $data['paymentMethod'] ?? null;
-            if (!is_string($paymentMethod) || !in_array($paymentMethod, $allowedMethods, true)) {
+            $rawPaymentMethod = $data['paymentMethod'] ?? null;
+            $provider = is_string($rawPaymentMethod) ? $this->providerResolver->tryResolve($rawPaymentMethod) : null;
+            $allowedMethods = array_map(
+                fn (array $operator): string => $this->providerResolver->resolve($operator['id'])->value,
+                $this->momoFeeService->listOperators(true),
+            );
+            if ($provider === null || !in_array($provider->value, $allowedMethods, true)) {
                 $connection->rollBack();
                 return new JsonResponse(['error' => 'Méthode de paiement invalide.'], 400);
             }
+            $paymentMethod = $provider->value;
 
             $ticketPrice = $this->pricingService->parseXafAmount($trip->getPrice());
             $serviceFeePerPassenger = $this->pricingSettings->getServiceFee();
@@ -659,10 +668,14 @@ class BookingController extends AbstractController
                 $this->em->persist($adjustment);
                 $this->em->flush();
                 $intent = new \App\Entity\PaymentIntent();
+                $operator = $this->providerResolver->tryResolve($reservation->getPaymentMethod());
+                if ($operator === null) {
+                    throw new \LogicException('Un opérateur canonique est requis pour régler le réajustement.');
+                }
                 $intent->setUser($user)->setReservation($reservation)->setReschedule($adjustment)
                     ->setPurpose(\App\Entity\PaymentIntent::PURPOSE_RESCHEDULE)
                     ->setAmount($quote['adjustmentPaymentAmount'] . '.00')
-                    ->setOperator($reservation->getPaymentMethod() ?? 'MTN_MOMO');
+                    ->setOperator($operator->value);
                 $this->em->persist($intent);
                 $this->em->flush();
                 $connection->commit();
@@ -943,7 +956,7 @@ class BookingController extends AbstractController
                 $refundAmount = $ticketAmount . '.00';
                 $refundLog = new PaymentLog();
                 $refundLog->setReservation($reservation);
-                $refundLog->setOperator($reservation->getPaymentMethod() ?? 'N/A');
+                $refundLog->setOperator($this->providerResolver->tryResolve($reservation->getPaymentMethod())?->value ?? 'N/A');
                 $refundLog->setReference(uniqid('refund_', true));
                 $refundLog->setAmount((string)$refundAmount);
                 $refundLog->setStatus('REFUND_PENDING');
@@ -1054,6 +1067,7 @@ class BookingController extends AbstractController
      * échantillon récent pour le tableau de bord).
      */
     #[Route('/api/agency/reservations', name: 'api_agency_reservations_list', methods: ['GET'])]
+    #[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
     public function getReservations(
         Request $request,
         ReservationRepository $reservationRepository,

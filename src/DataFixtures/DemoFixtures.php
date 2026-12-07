@@ -274,7 +274,7 @@ class DemoFixtures extends Fixture
         $reservation1->setTrip($trip1);
         $reservation1->setTotalAmount('25000.00');
         $reservation1->setPaymentPhone('+242066300300');
-        $reservation1->setPaymentMethod('MTN_MOMO');
+        $reservation1->setPaymentMethod('MTN_MOMO_COG');
         $reservation1->setPaymentStatus('paye');
         $reservation1->setTransactionReference('RES-2026-0001');
         $manager->persist($reservation1);
@@ -291,7 +291,7 @@ class DemoFixtures extends Fixture
 
         $paymentLog1 = new PaymentLog();
         $paymentLog1->setReservation($reservation1);
-        $paymentLog1->setOperator('MTN');
+        $paymentLog1->setOperator('MTN_MOMO_COG');
         $paymentLog1->setReference('PMT-2026-0001');
         $paymentLog1->setAmount('25000.00');
         $paymentLog1->setStatus('SUCCESS');
@@ -356,7 +356,7 @@ class DemoFixtures extends Fixture
         $reservation2->setTrip($trip3);
         $reservation2->setTotalAmount('18000.00');
         $reservation2->setPaymentPhone('+242066300301');
-        $reservation2->setPaymentMethod('AIRTEL_MONEY');
+        $reservation2->setPaymentMethod('AIRTEL_COG');
         $reservation2->setPaymentStatus('en_attente');
         $reservation2->setTransactionReference('RES-2026-0002');
         $manager->persist($reservation2);

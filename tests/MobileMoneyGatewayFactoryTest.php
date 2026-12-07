@@ -5,6 +5,7 @@ namespace App\Tests;
 use App\Service\MobileMoney\MobileMoneyException;
 use App\Service\MobileMoney\MobileMoneyGatewayFactory;
 use App\Service\MobileMoney\MobileMoneyGatewayInterface;
+use App\Service\MobileMoney\PaymentProviderResolver;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 
@@ -75,6 +76,7 @@ class MobileMoneyGatewayFactoryTest extends TestCase
 
         return new MobileMoneyGatewayFactory(
             [$gateway],
+            new PaymentProviderResolver(),
             $environment,
             $baseUrl,
             $targetEnvironment,

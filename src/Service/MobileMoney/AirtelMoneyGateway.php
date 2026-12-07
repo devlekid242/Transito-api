@@ -45,7 +45,7 @@ final class AirtelMoneyGateway implements MobileMoneyGatewayInterface
 
     public function getOperatorCode(): string
     {
-        return 'AIRTEL_MONEY';
+        return 'AIRTEL_COG';
     }
 
     // ------------------------------------------------------------------

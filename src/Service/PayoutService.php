@@ -10,6 +10,7 @@ use App\Repository\PayoutTransactionRepository;
 use App\Service\MobileMoney\MobileMoneyException;
 use App\Service\MobileMoney\MobileMoneyGatewayFactory;
 use App\Service\MobileMoney\MobileMoneyStatus;
+use App\Service\MobileMoney\PaymentProviderResolver;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\DBAL\LockMode;
 use Psr\Log\LoggerInterface;
@@ -40,6 +41,7 @@ class PayoutService
         private readonly MomoFeeService $momoFeeService,
         private readonly AuditLoggerInterface $auditLogger,
         private readonly AdminNotificationService $adminNotificationService,
+        private readonly PaymentProviderResolver $providerResolver,
     ) {}
 
     /**
@@ -245,7 +247,7 @@ class PayoutService
         $payout = new PayoutTransaction();
         $payout->setPurpose(PayoutTransaction::PURPOSE_WITHDRAWAL)
             ->setWithdrawalRequest($withdrawal)
-            ->setOperator($operator)
+            ->setOperator($this->providerResolver->resolve($operator)->value)
             ->setRecipientMsisdn($msisdn)
             ->setAmount($amount);
 
@@ -475,7 +477,7 @@ class PayoutService
             ->setPurpose(PayoutTransaction::PURPOSE_REFUND)
             ->setRefundRequest($refundRequest)
             ->setActiveRefundRequestId($refundRequest->getId())
-            ->setOperator($operator)
+            ->setOperator($this->providerResolver->resolve($operator)->value)
             ->setRecipientMsisdn($msisdn)
             ->setAmount($amount);
     }

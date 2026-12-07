@@ -15,6 +15,8 @@ use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Security\Http\Attribute\IsGranted;
+use App\Security\AgencyAccessVoter;
 
 #[Route('/api/agent')]
 final class AgentOperationsController extends AbstractController
@@ -26,6 +28,7 @@ final class AgentOperationsController extends AbstractController
     ) {}
 
     #[Route('/dashboard', name: 'api_agent_dashboard', methods: ['GET'])]
+    #[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
     public function dashboard(): JsonResponse
     {
         $agent = $this->currentAgent();
@@ -62,6 +65,7 @@ final class AgentOperationsController extends AbstractController
     }
 
     #[Route('/trips', name: 'api_agent_trips', methods: ['GET'])]
+    #[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
     public function trips(Request $request): JsonResponse
     {
         $agent = $this->currentAgent();
@@ -87,6 +91,7 @@ final class AgentOperationsController extends AbstractController
     }
 
     #[Route('/trips/{id}/manifest', name: 'api_agent_trip_manifest', methods: ['GET'])]
+    #[IsGranted(AgencyAccessVoter::AGENT_QUAI)]
     public function manifest(int $id): JsonResponse
     {
         $agent = $this->currentAgent();
@@ -120,6 +125,7 @@ final class AgentOperationsController extends AbstractController
     }
 
     #[Route('/boarding/history', name: 'api_agent_boarding_history', methods: ['GET'])]
+    #[IsGranted(AgencyAccessVoter::AGENT_QUAI)]
     public function boardingHistory(Request $request): JsonResponse
     {
         $agent = $this->currentAgent();
@@ -139,6 +145,7 @@ final class AgentOperationsController extends AbstractController
     }
 
     #[Route('/notifications', name: 'api_agent_notifications', methods: ['GET'])]
+    #[IsGranted(AgencyAccessVoter::AGENT_OPERATION)]
     public function notifications(): JsonResponse
     {
         $agent = $this->currentAgent();
@@ -164,6 +171,7 @@ final class AgentOperationsController extends AbstractController
     }
 
     #[Route('/profile', name: 'api_agent_profile_update', methods: ['PATCH'])]
+    #[IsGranted(AgencyAccessVoter::AGENT_OPERATION)]
     public function profile(Request $request): JsonResponse
     {
         $agent = $this->currentAgent();
@@ -228,8 +236,6 @@ final class AgentOperationsController extends AbstractController
             'departureTime' => $trip->getDepartureTime()?->format('c'),
             'estimatedArrivalTime' => $trip->getEstimatedArrivalTime()?->format('c'),
             'status' => $trip->getStatus(),
-            'ticketAmount' => $this->priceAsXafInteger($trip),
-            'currency' => 'XAF',
             'seatsReserved' => $trip->getSeatsReserved(),
             'bus' => [
                 'id' => $trip->getBus()?->getId(),
@@ -244,18 +250,4 @@ final class AgentOperationsController extends AbstractController
         return AgentManifestTicketDto::fromTicket($ticket)->toArray();
     }
 
-    private function priceAsXafInteger(Trip $trip): int
-    {
-        $price = $trip->getPrice();
-        if ($price === null || !preg_match('/^[0-9]+(?:\\.00)?$/', $price)) {
-            throw new \LogicException('Le prix du trajet doit être un montant entier XAF.');
-        }
-
-        $integer = (int) $price;
-        if (bccomp((string) $integer, $price, 2) !== 0) {
-            throw new \LogicException('Le prix du trajet doit être un montant entier XAF.');
-        }
-
-        return $integer;
-    }
 }

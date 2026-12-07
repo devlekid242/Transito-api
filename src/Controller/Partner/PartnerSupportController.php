@@ -15,6 +15,7 @@ use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\Routing\Attribute\Route;
+use App\Security\AgencyAccessVoter;
 use Symfony\Component\Security\Http\Attribute\IsGranted;
 
 /**
@@ -58,7 +59,7 @@ use Symfony\Component\Security\Http\Attribute\IsGranted;
  *   findOwnedTicket().
  */
 #[Route('/api/partner/support')]
-// #[IsGranted('ROLE_AGENCY_ADMIN')]
+#[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
 class PartnerSupportController extends AbstractController
 {
     public function __construct(

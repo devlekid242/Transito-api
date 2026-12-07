@@ -15,7 +15,10 @@ use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Serializer\Normalizer\AbstractNormalizer;
+use Symfony\Component\Security\Http\Attribute\IsGranted;
+use App\Security\AgencyAccessVoter;
 
+#[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
 class BusController extends AbstractController
 {
     private const ALLOWED_CATEGORIES = ['VIP', 'Classique'];
@@ -38,6 +41,17 @@ class BusController extends AbstractController
         $buses = $this->busRepository->findBy(['agency' => $agency]);
 
         return $this->json($buses, Response::HTTP_OK, [], [AbstractNormalizer::GROUPS => ['bus:read']]);
+    }
+
+    public function getAgencyBusById(int $id): JsonResponse
+    {
+        $agency = $this->getAuthenticatedAgency();
+        $bus = $this->busRepository->find($id);
+        if (!$agency || !$bus || $bus->getAgency()?->getId() !== $agency->getId()) {
+            return $this->json(['message' => 'Bus introuvable.'], Response::HTTP_NOT_FOUND);
+        }
+
+        return $this->json($bus, Response::HTTP_OK, [], [AbstractNormalizer::GROUPS => ['bus:read']]);
     }
 
     public function maintenanceSchedule(Request $request): JsonResponse

@@ -22,6 +22,7 @@ use App\Service\AuditLogger;
 use App\Service\WalletService;
 use App\Service\RescheduleService;
 use App\Service\AdminNotificationService;
+use App\Service\MobileMoney\PaymentProviderResolver;
 use App\Service\LatePaymentRefundService;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
@@ -64,6 +65,7 @@ class AdminRefundController extends AbstractController
         private AdminNotificationService $adminNotificationService,
         private \App\Service\SidebarBadgeBroadcastService $badgeBroadcastService,
         private LatePaymentRefundService $latePaymentRefundService,
+        private PaymentProviderResolver $providerResolver,
     ) {
         // Inject repositories into wallet service for advanced features
         $this->walletService->setRefundRequestRepository($this->refundRequestRepository);
@@ -1112,7 +1114,7 @@ class AdminRefundController extends AbstractController
                 // trace un nouveau pour garder l'historique complet.
                 $paymentLog = new PaymentLog();
                 $paymentLog->setReservation($reservation);
-                $paymentLog->setOperator($agency->getName() ?? 'N/A');
+                $paymentLog->setOperator($this->providerResolver->tryResolve($reservation->getPaymentMethod())?->value ?? 'N/A');
                 $paymentLog->setReference(\App\Service\MobileMoney\Uuid4Generator::generate());
             }
             $paymentLog->setAmount((string) $tx->getAmount());
@@ -1163,7 +1165,7 @@ class AdminRefundController extends AbstractController
             // remet JAMAIS en cause l'écriture comptable déjà actée — il produit un
             // PayoutTransaction FAILED visible et rejouable par un admin.
             $phone = $reservation->getPaymentPhone();
-            $operator = $reservation->getPaymentMethod(); // 'MTN_MOMO' | 'AIRTEL_MONEY'
+            $operator = $this->providerResolver->tryResolve($reservation->getPaymentMethod())?->value;
             if ($phone && $operator) {
                 $this->payoutService->payoutForRefund($refundRequest, $operator, $phone, $tx->getAmount());
             }

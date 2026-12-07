@@ -21,12 +21,15 @@ use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Security\Http\Attribute\IsGranted;
+use App\Security\AgencyAccessVoter;
 
 /**
  * Endpoints métier manquants du Partner Back Office.
  * Toute opération est strictement limitée à l'agence de l'utilisateur connecté.
  */
 #[Route('/api/partner')]
+#[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
 class PartnerOperationsController extends AbstractController
 {
     public function __construct(

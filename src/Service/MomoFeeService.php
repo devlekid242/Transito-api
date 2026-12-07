@@ -3,6 +3,8 @@
 namespace App\Service;
 
 use App\Repository\SystemSettingRepository;
+use App\Service\MobileMoney\PaymentProviderResolver;
+use InvalidArgumentException;
 
 /**
  * Calcule les frais que les opérateurs mobile money (MTN, Airtel, ...)
@@ -26,6 +28,7 @@ class MomoFeeService
 {
     public function __construct(
         private readonly SystemSettingRepository $systemSettingRepository,
+        private readonly PaymentProviderResolver $providerResolver,
     ) {
     }
 
@@ -38,10 +41,31 @@ class MomoFeeService
         $data = $setting->getData();
         $operators = is_array($data['momoOperators'] ?? null) ? $data['momoOperators'] : [];
 
+        $normalized = [];
+        foreach ($operators as $operator) {
+            if (!is_array($operator) || !isset($operator['id'])) {
+                throw new \LogicException('La configuration momo contient un opérateur sans identifiant.');
+            }
+
+            try {
+                $provider = $this->providerResolver->resolve((string) $operator['id']);
+            } catch (InvalidArgumentException $exception) {
+                throw new \LogicException('La configuration momo contient un identifiant opérateur inconnu.', 0, $exception);
+            }
+
+            if (isset($normalized[$provider->value])) {
+                throw new \LogicException(sprintf('La configuration momo contient plusieurs alias pour "%s".', $provider->value));
+            }
+            $operator['id'] = $provider->value;
+            $normalized[$provider->value] = $operator;
+        }
+
+        $operators = array_values($normalized);
+
         if ($onlyEnabled) {
             $operators = array_values(array_filter(
                 $operators,
-                static fn (array $op): bool => (bool) ($op['enabled'] ?? true)
+                static fn (array $operator): bool => (bool) ($operator['enabled'] ?? true),
             ));
         }
 
@@ -50,8 +74,9 @@ class MomoFeeService
 
     public function getOperator(string $operatorId): ?array
     {
+        $provider = $this->providerResolver->resolve($operatorId);
         foreach ($this->listOperators() as $operator) {
-            if (($operator['id'] ?? null) === $operatorId) {
+            if (($operator['id'] ?? null) === $provider->value) {
                 return $operator;
             }
         }

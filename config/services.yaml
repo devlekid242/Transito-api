@@ -51,6 +51,7 @@ services:
     App\Service\SiteContentCache:
         arguments:
             $cache: '@cache.app'
+    App\Service\MobileMoney\PaymentProviderResolver: ~
     App\Service\LocalCityImageStorage:
         arguments:
             $directory: '%env(default:transito.city_image_storage_dir:CITY_IMAGE_STORAGE_DIR)%'

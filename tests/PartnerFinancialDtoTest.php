@@ -34,7 +34,7 @@ final class PartnerFinancialDtoTest extends TestCase
         self::assertArrayNotHasKey('gatewayFeeAmount', $dto);
     }
 
-    public function testAgentManifestDtoDoesNotExposeLegacySettlement(): void
+    public function testAgentManifestDtoDoesNotExposeFinancialAmounts(): void
     {
         $ticket = $this->createMock(Ticket::class);
         $ticket->method('getId')->willReturn(9);
@@ -42,12 +42,12 @@ final class PartnerFinancialDtoTest extends TestCase
         $ticket->method('getPassengerPhone')->willReturn('060000000');
         $ticket->method('getSeatNumber')->willReturn(1);
         $ticket->method('getStatus')->willReturn('en_attente');
-        $ticket->method('getTicketAmount')->willReturn(10000);
         $ticket->method('getValidatedAt')->willReturn(null);
 
         $dto = AgentManifestTicketDto::fromTicket($ticket)->toArray();
 
-        self::assertSame(10000, $dto['ticketAmount']);
+        self::assertArrayNotHasKey('ticketAmount', $dto);
+        self::assertArrayNotHasKey('totalAmount', $dto);
         self::assertArrayNotHasKey('settlementAmount', $dto);
         self::assertArrayNotHasKey('serviceFeeAmount', $dto);
         self::assertArrayNotHasKey('gatewayFeeAmount', $dto);

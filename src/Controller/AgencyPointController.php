@@ -14,6 +14,8 @@ use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Security\Http\Attribute\IsGranted;
+use App\Security\AgencyAccessVoter;
 
 #[Route('/api/agency-points')]
 class AgencyPointController extends AbstractController
@@ -26,6 +28,7 @@ class AgencyPointController extends AbstractController
     ) {}
 
     #[Route('', name: 'api_agency_points_list', methods: ['GET'])]
+    #[IsGranted(AgencyAccessVoter::TRIP_READ)]
     public function index(Request $request): JsonResponse
     {
         $agencyId = $request->query->get('agency_id');
@@ -51,6 +54,7 @@ class AgencyPointController extends AbstractController
     }
 
     #[Route('/by-agency/{agencyId}', name: 'api_agency_points_by_agency', methods: ['GET'])]
+    #[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
     public function getByAgency(int $agencyId, Request $request): JsonResponse
     {
         $agency = $this->getAuthenticatedAgency();
@@ -74,6 +78,7 @@ class AgencyPointController extends AbstractController
     }
 
     #[Route('/{id}', name: 'api_agency_point_detail', methods: ['GET'])]
+    #[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
     public function detail(int $id): JsonResponse
     {
         $point = $this->repo->find($id);
@@ -89,6 +94,7 @@ class AgencyPointController extends AbstractController
     }
 
     #[Route('', name: 'api_agency_point_create', methods: ['POST'])]
+    #[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
     public function create(Request $request): JsonResponse
     {
         $agency = $this->getAuthenticatedAgency();
@@ -137,6 +143,7 @@ class AgencyPointController extends AbstractController
     }
 
     #[Route('/{id}', name: 'api_agency_point_update', methods: ['PATCH'])]
+    #[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
     public function update(int $id, Request $request): JsonResponse
     {
         $point = $this->repo->find($id);
@@ -212,6 +219,7 @@ class AgencyPointController extends AbstractController
     }
 
     #[Route('/{id}', name: 'api_agency_point_delete', methods: ['DELETE'])]
+    #[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
     public function delete(int $id): JsonResponse
     {
         $point = $this->repo->find($id);

@@ -16,8 +16,11 @@ use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Security\Http\Attribute\IsGranted;
+use App\Security\AgencyAccessVoter;
 
 #[Route('/api/statistics')]
+#[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
 class StatisticsController extends AbstractController
 {
     public function __construct(

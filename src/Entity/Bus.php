@@ -33,27 +33,43 @@ use Symfony\Component\Validator\Constraints as Assert;
             uriTemplate: '/buses/agency',
             controller: BusController::class . '::getAgencyBus',
             name: 'api_buses_by_agency',
-            read: false
+            read: false,
+            security: "is_granted('AGENCY_ADMIN_ACCESS')"
         ),
-        new GetCollection(),
-        new Get(),
+        new GetCollection(
+            uriTemplate: '/buses',
+            controller: BusController::class . '::getAgencyBus',
+            name: 'api_buses_list',
+            read: false,
+            security: "is_granted('AGENCY_ADMIN_ACCESS')"
+        ),
+        new Get(
+            uriTemplate: '/buses/{id}',
+            controller: BusController::class . '::getAgencyBusById',
+            name: 'api_buses_detail',
+            read: false,
+            security: "is_granted('AGENCY_ADMIN_ACCESS')"
+        ),
         new Post(
             uriTemplate: '/buses',
             controller: BusController::class . '::createBus',
             name: 'api_buses_create',
-            read: false
+            read: false,
+            security: "is_granted('AGENCY_ADMIN_ACCESS')"
         ),
         new Put(
             uriTemplate: '/buses/{id}',
             controller: BusController::class . '::updateBus',
             name: 'api_buses_update',
-            read: false
+            read: false,
+            security: "is_granted('AGENCY_ADMIN_ACCESS')"
         ),
         new Delete(
             uriTemplate: '/buses/{id}',
             controller: BusController::class . '::deleteBus',
             name: 'api_buses_delete',
-            read: false
+            read: false,
+            security: "is_granted('AGENCY_ADMIN_ACCESS')"
         )
     ]
 )]

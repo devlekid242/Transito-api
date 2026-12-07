@@ -16,6 +16,8 @@ use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Security\Http\Attribute\IsGranted;
+use App\Security\AgencyAccessVoter;
 use Doctrine\DBAL\LockMode;
 
 class TicketController extends AbstractController
@@ -45,6 +47,7 @@ class TicketController extends AbstractController
      *  - Un billet annulé (remboursé) ou déjà embarqué n'est jamais re-validable.
      */
     #[Route('/api/tickets/validate', name: 'validate_ticket', methods: ['PATCH'])]
+    #[IsGranted(AgencyAccessVoter::AGENT_OPERATION)]
     public function validate(Request $request): JsonResponse
     {
         $agent = $this->resolveAuthenticatedAgent();
@@ -170,6 +173,7 @@ class TicketController extends AbstractController
      * l'agent vient de la session, jamais du corps de la requête.
      */
     #[Route('/api/tickets/{id}/validate', name: 'validate_ticket_by_id', methods: ['PATCH'])]
+    #[IsGranted(AgencyAccessVoter::AGENT_OPERATION)]
     public function validateById(int $id, Request $request): JsonResponse
     {
         $agent = $this->resolveAuthenticatedAgent();
@@ -278,6 +282,7 @@ class TicketController extends AbstractController
      * partenaire qui affiche les billets restant à embarquer sur un trajet.
      */
     #[Route('/api/tickets/available', name: 'tickets_available', methods: ['GET'])]
+    #[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
     public function getAvailableTickets(Request $request): JsonResponse
     {
         $agent = $this->resolveAuthenticatedAgent();
@@ -308,6 +313,7 @@ class TicketController extends AbstractController
     }
 
     #[Route('/api/tickets/list', name: 'tickets_list', methods: ['GET'])]
+    #[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
     public function list(Request $request): JsonResponse
     {
         $agent = $this->resolveAuthenticatedAgent();
@@ -342,6 +348,7 @@ class TicketController extends AbstractController
     }
 
     #[Route('/api/tickets/{id}', name: 'get_ticket_by_id', methods: ['GET'])]
+    #[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
     public function getTicketById(int $id): JsonResponse
     {
         $agent = $this->resolveAuthenticatedAgent();
@@ -645,7 +652,6 @@ class TicketController extends AbstractController
         $trip = $reservation?->getTrip();
         $departureTime = $trip?->getDepartureTime();
         $arrivalTime = $trip?->getEstimatedArrivalTime();
-        $price = $reservation?->getTotalAmount() ?? 0;
         $normalizedStatus = $this->statusMapperService->normalizeTicketStatus($ticket->getStatus());
         $statusMap = [
             'en_attente' => 'Actif',
@@ -682,7 +688,6 @@ class TicketController extends AbstractController
             'deboardingPoint' => $reservation?->getDeboardingPoint(),
             // Un billet annulé ne doit plus jamais exposer de QR code exploitable.
             'qrCode' => $isCancelled ? null : $ticket->getQrCodeToken(),
-            'price' => $price,
             'status' => $statusMap[$normalizedStatus] ?? 'Expiré',
             'statusCode' => $normalizedStatus,
             'isCancelled' => $isCancelled,

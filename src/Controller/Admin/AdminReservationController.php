@@ -23,6 +23,7 @@ use App\Service\AdminNotificationService;
 use App\Service\AuditLoggerInterface;
 use App\Service\MobileMoney\MobileMoneyException;
 use App\Service\MobileMoney\MobileMoneyGatewayFactory;
+use App\Service\MobileMoney\PaymentProviderResolver;
 use App\Service\PaymentSettlementService;
 use App\Service\WalletService;
 use Doctrine\DBAL\LockMode;
@@ -55,6 +56,7 @@ class AdminReservationController extends AbstractController
         private AdminNotificationService $adminNotificationService,
         private \App\Service\SidebarBadgeBroadcastService $badgeBroadcastService,
         private MobileMoneyGatewayFactory $mobileMoneyGatewayFactory,
+        private PaymentProviderResolver $providerResolver,
         private PaymentSettlementService $paymentSettlementService,
         private AuditLoggerInterface $auditLogger,
     ) {}
@@ -713,7 +715,7 @@ class AdminReservationController extends AbstractController
                 $paymentLog = (new PaymentLog())
                     ->setReservation($reservation)
                     ->setAmount($refundAmount)
-                    ->setOperator($reservation->getPaymentMethod() ?? 'N/A')
+                    ->setOperator($this->providerResolver->tryResolve($reservation->getPaymentMethod())?->value ?? 'N/A')
                     ->setReference(\App\Service\MobileMoney\Uuid4Generator::generate())
                     ->setStatus('REFUND_PENDING')
                     ->setRawResponse(json_encode([
@@ -1298,9 +1300,12 @@ class AdminReservationController extends AbstractController
     {
         if (!$method) return 'N/A';
 
+        $provider = $this->providerResolver->tryResolve($method);
+        if ($provider !== null) {
+            return $provider->label();
+        }
+
         $methodMap = [
-            'MTN_MOMO' => 'MTN Mobile Money',
-            'AIRTEL_MONEY' => 'Airtel Money',
             'WAVE' => 'Wave',
             'ORANGE_MONEY' => 'Orange Money',
             'CARTE_BANCAIRE' => 'Carte bancaire',
@@ -1315,11 +1320,16 @@ class AdminReservationController extends AbstractController
      */
     private function normalizePaymentMethod(string $method): string
     {
+        $provider = $this->providerResolver->tryResolve($method);
+        if ($provider !== null) {
+            return $provider->value;
+        }
+
         $methodMap = [
             'Wave' => 'WAVE',
             'Orange Money' => 'ORANGE_MONEY',
-            'MTN Mobile Money' => 'MTN_MOMO',
-            'Airtel Money' => 'AIRTEL_MONEY',
+            'MTN Mobile Money' => 'MTN_MOMO_COG',
+            'Airtel Money' => 'AIRTEL_COG',
             'Carte bancaire' => 'CARTE_BANCAIRE',
             'Espèces' => 'ESPECES',
         ];

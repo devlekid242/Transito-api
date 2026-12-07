@@ -9,6 +9,7 @@ use App\Entity\Reservation;
 use App\Entity\Ticket;
 use App\Entity\Trip;
 use App\Entity\User;
+use App\Service\MobileMoney\PaymentProviderResolver;
 use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 
@@ -28,6 +29,7 @@ final class TripCancellationService
         private NotificationBroadcastService $notificationBroadcaster,
         private AdminNotificationService $adminNotificationService,
         private DomainStateTransitionService $stateTransitions,
+        private PaymentProviderResolver $providerResolver,
     ) {}
 
     /**
@@ -136,7 +138,7 @@ final class TripCancellationService
 
                         $paymentLog = new PaymentLog();
                         $paymentLog->setReservation($reservation);
-                        $paymentLog->setOperator($reservation->getPaymentMethod() ?: 'N/A');
+                        $paymentLog->setOperator($this->providerResolver->tryResolve($reservation->getPaymentMethod())?->value ?? 'N/A');
                         $paymentLog->setReference(uniqid('trip_cancel_refund_', true));
                         $paymentLog->setAmount($refundAmount);
                         $paymentLog->setStatus('REFUND_PENDING');

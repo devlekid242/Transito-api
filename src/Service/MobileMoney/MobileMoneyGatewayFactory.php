@@ -2,12 +2,12 @@
 
 namespace App\Service\MobileMoney;
 
+use InvalidArgumentException;
 use Psr\Log\LoggerInterface;
 
 /**
- * Sélectionne le gateway (MTN ou Airtel) à partir du code opérateur déjà
- * utilisé dans votre système : Reservation::paymentMethod ('MTN_MOMO' |
- * 'AIRTEL_MONEY') et PaymentLog::operator.
+ * Sélectionne le gateway à partir des identifiants canoniques ou historiques
+ * résolus par PaymentProviderResolver.
  *
  * Injectée automatiquement par Symfony via le tag 'app.mobile_money_gateway'
  * (voir config/services.yaml).
@@ -17,6 +17,7 @@ final class MobileMoneyGatewayFactory
     /** @param iterable<MobileMoneyGatewayInterface> $gateways */
     public function __construct(
         private readonly iterable $gateways,
+        private readonly PaymentProviderResolver $providerResolver,
         string $environment,
         string $mtnBaseUrl,
         string $mtnTargetEnvironment,
@@ -41,14 +42,29 @@ final class MobileMoneyGatewayFactory
 
     public function get(string $operatorCode): MobileMoneyGatewayInterface
     {
-        $operatorCode = strtoupper($operatorCode);
+        try {
+            $provider = $this->providerResolver->resolve($operatorCode);
+        } catch (InvalidArgumentException $exception) {
+            throw new MobileMoneyException($exception->getMessage(), 0, $exception);
+        }
+
         foreach ($this->gateways as $gateway) {
-            if ($gateway->getOperatorCode() === $operatorCode) {
+            try {
+                $gatewayProvider = $this->providerResolver->resolve($gateway->getOperatorCode());
+            } catch (InvalidArgumentException $exception) {
+                throw new MobileMoneyException(
+                    sprintf('Identifiant canonique invalide dans un gateway : "%s".', $gateway->getOperatorCode()),
+                    0,
+                    $exception,
+                );
+            }
+
+            if ($gatewayProvider === $provider) {
                 return $gateway;
             }
         }
 
-        throw new MobileMoneyException(sprintf('Aucun gateway mobile money configuré pour l\'opérateur "%s".', $operatorCode));
+        throw new MobileMoneyException(sprintf('Aucun gateway mobile money configuré pour l\'opérateur "%s".', $provider->value));
     }
 
     private function validateMtnConfiguration(

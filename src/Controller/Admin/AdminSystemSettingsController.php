@@ -6,6 +6,7 @@ use App\Security\AdminRoleVoter;
 
 use App\Repository\SystemSettingRepository;
 use App\Service\AuditLoggerInterface;
+use App\Service\MobileMoney\PaymentProviderResolver;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -22,6 +23,7 @@ class AdminSystemSettingsController extends AbstractController
         private readonly SystemSettingRepository $systemSettingRepository,
         private readonly EntityManagerInterface $entityManager,
         private readonly AuditLoggerInterface $auditLogger,
+        private readonly PaymentProviderResolver $providerResolver,
     ) {}
 
     #[Route('', name: 'api_admin_settings_list', methods: ['GET'])]
@@ -172,7 +174,33 @@ class AdminSystemSettingsController extends AbstractController
 
     private function normalizeSettings(array $data): array
     {
-        return array_replace($this->getDefaultSettings(), $data);
+        $settings = array_replace($this->getDefaultSettings(), $data);
+        $operators = $settings['momoOperators'] ?? [];
+        if (!is_array($operators)) {
+            throw new \LogicException('La configuration momo doit être une liste d’opérateurs.');
+        }
+
+        $normalized = [];
+        foreach ($operators as $operator) {
+            if (!is_array($operator) || !isset($operator['id'])) {
+                throw new \LogicException('La configuration momo contient un opérateur sans identifiant.');
+            }
+
+            $provider = $this->providerResolver->tryResolve((string) $operator['id']);
+            if ($provider === null) {
+                throw new \LogicException('La configuration momo contient un identifiant opérateur inconnu.');
+            }
+            if (isset($normalized[$provider->value])) {
+                throw new \LogicException(sprintf('La configuration momo contient plusieurs alias pour "%s".', $provider->value));
+            }
+
+            $operator['id'] = $provider->value;
+            $normalized[$provider->value] = $operator;
+        }
+
+        $settings['momoOperators'] = array_values($normalized);
+
+        return $settings;
     }
 
     private function getDefaultSettings(): array
@@ -195,8 +223,8 @@ class AdminSystemSettingsController extends AbstractController
             // disbursementFeeRate : absorbé par la plateforme, jamais déduit
             // du montant reçu par le bénéficiaire.
             'momoOperators' => [
-                ['id' => 'MTN_MOMO', 'name' => 'MTN Mobile Money', 'enabled' => true],
-                ['id' => 'AIRTEL_MOMO', 'name' => 'Airtel Money', 'enabled' => true],
+                ['id' => 'MTN_MOMO_COG', 'name' => 'MTN Mobile Money', 'enabled' => true],
+                ['id' => 'AIRTEL_COG', 'name' => 'Airtel Money', 'enabled' => true],
             ],
             'security' => [
                 'force2FA' => true,
@@ -263,7 +291,10 @@ class AdminSystemSettingsController extends AbstractController
         $existing = [];
         foreach ($currentOperators as $item) {
             if (isset($item['id'])) {
-                $existing[$item['id']] = $item;
+                $provider = $this->providerResolver->tryResolve((string) $item['id']);
+                if ($provider !== null) {
+                    $existing[$provider->value] = $item;
+                }
             }
         }
 
@@ -274,10 +305,21 @@ class AdminSystemSettingsController extends AbstractController
                 return null;
             }
 
-            $id = trim((string) $item['id']);
+            $legacyId = trim((string) $item['id']);
             $name = trim((string) $item['name']);
-            if ($id === '' || $name === '') {
+            if ($legacyId === '' || $name === '') {
                 $error = sprintf("Opérateur momo #%d : identifiant et nom ne peuvent pas être vides.", $index + 1);
+                return null;
+            }
+
+            $provider = $this->providerResolver->tryResolve($legacyId);
+            if ($provider === null) {
+                $error = sprintf("Opérateur momo #%d : identifiant inconnu.", $index + 1);
+                return null;
+            }
+            $id = $provider->value;
+            if (isset($operators[$id])) {
+                $error = sprintf("L’opérateur %s est configuré plusieurs fois via des alias.", $id);
                 return null;
             }
 
@@ -297,7 +339,7 @@ class AdminSystemSettingsController extends AbstractController
                 return null;
             }
 
-            $operators[] = [
+            $operators[$id] = [
                 'id' => $id,
                 'name' => $name,
                 'disbursementFeeRate' => round($disbursementRate, 4),
@@ -309,6 +351,6 @@ class AdminSystemSettingsController extends AbstractController
             return $currentOperators;
         }
 
-        return $operators;
+        return array_values($operators);
     }
 }

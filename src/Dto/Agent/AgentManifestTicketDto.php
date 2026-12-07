@@ -12,7 +12,6 @@ final readonly class AgentManifestTicketDto
         private string $passengerPhone,
         private ?int $seatNumber,
         private string $status,
-        private ?int $ticketAmount,
         private ?string $validatedAt,
     ) {}
 
@@ -24,7 +23,6 @@ final readonly class AgentManifestTicketDto
             $ticket->getPassengerPhone() ?? '',
             $ticket->getSeatNumber(),
             $ticket->getStatus(),
-            $ticket->getTicketAmount(),
             $ticket->getValidatedAt()?->format('c'),
         );
     }
@@ -37,8 +35,6 @@ final readonly class AgentManifestTicketDto
             'passengerPhone' => $this->passengerPhone,
             'seatNumber' => $this->seatNumber,
             'status' => $this->status,
-            'ticketAmount' => $this->ticketAmount,
-            'currency' => 'XAF',
             'validatedAt' => $this->validatedAt,
         ];
     }

@@ -66,6 +66,7 @@ final class PartnerWithdrawalIsolationTest extends TestCase
             $this->createMock(WalletService::class),
             $this->createMock(TicketRepository::class),
             $this->createMock(\App\Service\AdminNotificationService::class),
+            new \App\Service\MobileMoney\PaymentProviderResolver(),
         );
         $controller->setContainer($container);
 

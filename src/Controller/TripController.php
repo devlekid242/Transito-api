@@ -22,6 +22,8 @@ use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\Security\Http\Attribute\IsGranted;
+use App\Security\AgencyAccessVoter;
 
 class TripController extends AbstractController
 {
@@ -38,6 +40,7 @@ class TripController extends AbstractController
         private TripCancellationService $tripCancellationService,
     ) {}
 
+    #[IsGranted(AgencyAccessVoter::TRIP_READ)]
     public function index(Request $request, AgentRepository $agentRepository): JsonResponse
     {
         $departureCity = $request->query->get('departure_city') ?? null;
@@ -166,6 +169,7 @@ class TripController extends AbstractController
         ]);
     }
 
+    #[IsGranted(AgencyAccessVoter::TRIP_READ)]
     public function uncoming(Request $request): JsonResponse
     {
         $now = new \DateTime();
@@ -186,6 +190,7 @@ class TripController extends AbstractController
         return $this->json(array_map([$this, 'normalizeTrip'], $trips));
     }
 
+    #[IsGranted(AgencyAccessVoter::TRIP_READ)]
     public function detail(int $id): JsonResponse
     {
         $trip = $this->tripRepository->find($id);
@@ -196,6 +201,7 @@ class TripController extends AbstractController
         return $this->json($this->normalizeTrip($trip));
     }
 
+    #[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
     public function create(Request $request): JsonResponse
     {
         $agency = $this->getAuthenticatedAgency();
@@ -382,6 +388,7 @@ class TripController extends AbstractController
     }
 
     #[\Symfony\Component\Routing\Attribute\Route('/api/trips/{id}/cancel', name: 'api_trip_cancel', methods: ['POST'])]
+    #[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
     public function cancel(int $id, Request $request): JsonResponse
     {
         $trip = $this->tripRepository->find($id);
@@ -435,6 +442,7 @@ class TripController extends AbstractController
         }
     }
 
+    #[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
     public function update(int $id, Request $request): JsonResponse
     {
         $trip = $this->tripRepository->find($id);
@@ -748,6 +756,7 @@ class TripController extends AbstractController
         }
     }
 
+    #[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
     public function delete(int $id): JsonResponse
     {
         $trip = $this->tripRepository->find($id);
@@ -848,6 +857,7 @@ class TripController extends AbstractController
         return $authenticatedAgency && $authenticatedAgency->getId() === $agency->getId();
     }
 
+    #[IsGranted(AgencyAccessVoter::TRIP_READ)]
     public function departureCities(): JsonResponse
     {
         $qb = $this->tripRepository->createQueryBuilder('t')
@@ -861,6 +871,7 @@ class TripController extends AbstractController
         return $this->json(array_values($cities));
     }
 
+    #[IsGranted(AgencyAccessVoter::TRIP_READ)]
     public function arrivalCities(): JsonResponse
     {
         $qb = $this->tripRepository->createQueryBuilder('t')
@@ -875,6 +886,7 @@ class TripController extends AbstractController
     }
 
 
+    #[IsGranted(AgencyAccessVoter::TRIP_READ)]
     public function popular(): JsonResponse
     {
         $trips = $this->tripRepository->createQueryBuilder('t')

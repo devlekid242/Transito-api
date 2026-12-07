@@ -401,6 +401,7 @@ final class PaymentSettlementServiceTest extends TestCase
             $this->createMock(AdminNotificationService::class),
             $this->createMock(\App\Service\SidebarBadgeBroadcastService::class),
             $this->createFactory($gateway ?? $this->createGateway($defaultStatus)),
+            new \App\Service\MobileMoney\PaymentProviderResolver(),
             $harness['service'],
             $auditLogger,
         );
@@ -512,6 +513,8 @@ final class PaymentSettlementServiceTest extends TestCase
             $harness['auditLogger'],
             new RescheduleService($harness['entityManager'], $harness['wallet'], $harness['auditLogger'], new PricingService()),
             $this->createFactory($this->createGateway(new MobileMoneyStatus(MobileMoneyStatus::PENDING))),
+            new \App\Service\MobileMoney\PaymentProviderResolver(),
+            $this->createMock(\App\Service\MomoFeeService::class),
             $harness['service'],
             $this->createMock(RateLimiterFactoryInterface::class),
             new NullLogger(),
@@ -1102,6 +1105,7 @@ final class PaymentSettlementServiceTest extends TestCase
     {
         return new MobileMoneyGatewayFactory(
             [$gateway],
+            new \App\Service\MobileMoney\PaymentProviderResolver(),
             'dev',
             'https://sandbox.example.invalid',
             'sandbox',
@@ -1125,6 +1129,8 @@ final class PaymentSettlementServiceTest extends TestCase
         ));
         $limiterFactory = $this->createMock(RateLimiterFactoryInterface::class);
         $limiterFactory->method('create')->with((string) $currentUserId)->willReturn($limiter);
+        $momoFeeService = $this->createMock(\App\Service\MomoFeeService::class);
+        $momoFeeService->method('isOperatorEnabled')->willReturn(true);
         $controller = new PaymentController(
             $harness['entityManager'],
             $this->createMock(NotificationBroadcastService::class),
@@ -1133,6 +1139,8 @@ final class PaymentSettlementServiceTest extends TestCase
             $harness['auditLogger'],
             new RescheduleService($harness['entityManager'], $harness['wallet'], $harness['auditLogger'], new PricingService()),
             $this->createFactory($gateway),
+            new \App\Service\MobileMoney\PaymentProviderResolver(),
+            $momoFeeService,
             $harness['service'],
             $limiterFactory,
             new NullLogger(),

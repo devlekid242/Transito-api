@@ -18,13 +18,17 @@ use App\Repository\PaymentLogRepository;
 use App\Repository\AgentRepository;
 use App\Repository\TicketRepository;
 use App\Service\WalletService;
+use App\Service\MobileMoney\PaymentProviderResolver;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Security\Http\Attribute\IsGranted;
+use App\Security\AgencyAccessVoter;
 
+#[IsGranted(AgencyAccessVoter::AGENCY_ADMIN)]
 class PartnerFinanceController extends AbstractController
 {
     public function __construct(
@@ -33,7 +37,8 @@ class PartnerFinanceController extends AbstractController
         private AgentRepository $agentRepository,
         private WalletService $walletService,
         private TicketRepository $ticketRepository,
-        private \App\Service\AdminNotificationService $adminNotificationService
+        private \App\Service\AdminNotificationService $adminNotificationService,
+        private PaymentProviderResolver $providerResolver,
     ) {}
 
     /**
@@ -451,8 +456,8 @@ class PartnerFinanceController extends AbstractController
         // (exemple statique ici, à adapter selon votre logique métier)
         return [
             ['id' => 'bank_transfer', 'name' => 'Virement bancaire'],
-            ['id' => 'MTN_MOMO', 'name' => 'MTN Mobile Money'],
-            ['id' => 'AIRTEL_MOMO', 'name' => 'Airtel Money'],
+            ['id' => 'MTN_MOMO_COG', 'name' => 'MTN Mobile Money'],
+            ['id' => 'AIRTEL_COG', 'name' => 'Airtel Money'],
         ];
     }
 
@@ -620,7 +625,7 @@ class PartnerFinanceController extends AbstractController
         $withdrawal->setIdempotencyKey($idempotencyKey !== '' ? $idempotencyKey : null);
         $withdrawal->setAmount((string) $amount);
         // NB : $method était auparavant tronqué à son premier caractère ($method[0]) — corrigé ici.
-        $withdrawal->setMethod((string) $method);
+        $withdrawal->setMethod($this->providerResolver->tryResolve((string) $method)?->value ?? (string) $method);
         $withdrawal->setNotes($notes);
         $withdrawal->setStatus('pending');
 

@@ -108,12 +108,9 @@ class Reservation
     // La liste des opérateurs acceptés n'est plus figée ici : elle est
     // pilotée dynamiquement par SystemSetting::data['momoOperators'] (un
     // admin peut en ajouter/désactiver un sans déploiement). La valider
-    // contre une énumération figée ('MTN_MOMO', 'AIRTEL_MONEY' -- notez
-    // aussi que cet identifiant ne correspondait à AUCUN opérateur réel :
-    // partout ailleurs dans le code c'est 'AIRTEL_MOMO') aurait justement
-    // recréé l'incohérence qu'on corrige. La validation "l'opérateur existe
-    // et est actif" se fait désormais dans BookingController via
-    // MomoFeeService::listOperators(true), qui a accès à la config live.
+    // Historical rows may contain operator aliases; new writes use canonical
+    // identifiers resolved through PaymentProviderResolver. Validation that
+    // the provider exists and is enabled uses the live momo operator config.
     // Ici on ne garde qu'une validation de FORMAT (garde-fou anti-injection).
     #[Assert\Regex(pattern: '/^[A-Z0-9_]{3,50}$/', message: "Le mode de paiement mobile est invalide.")]
     #[Groups(['reservation:read', 'reservation:write'])]

@@ -24,6 +24,7 @@ use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Security\Http\Attribute\IsGranted;
 use Symfony\Component\Serializer\Normalizer\AbstractNormalizer;
 use App\Service\PayoutService;
+use App\Service\MobileMoney\PaymentProviderResolver;
 
 /**
  * Traitement des demandes de retrait par le back-office SuperAdmin.
@@ -51,6 +52,7 @@ class AdminWithdrawalController extends AbstractController
         private DomainStateTransitionService $stateTransitions,
         private AuditLogger $auditLogger,
         private PayoutService $payoutService,
+        private PaymentProviderResolver $providerResolver,
     ) {}
 
     /**
@@ -232,17 +234,18 @@ class AdminWithdrawalController extends AbstractController
             $this->em->flush();
             $connection->commit();
 
-            // 👈 NOUVEAU : le retrait a un `method` libre ('MTN_MOMO', 'AIRTEL_MONEY',
+            // 👈 NOUVEAU : le retrait a un `method` libre (MTN_MOMO_COG, AIRTEL_COG,
             // virement bancaire...). N'appelez le disbursement mobile money QUE si la
             // méthode correspond à un opérateur mobile money — sinon le virement reste
             // géré manuellement comme aujourd'hui.
-            if (!$withdrawal->isForcePaid() && in_array($withdrawal->getMethod(), ['MTN_MOMO', 'AIRTEL_MONEY'], true)) {
+            $provider = $this->providerResolver->tryResolve($withdrawal->getMethod());
+            if (!$withdrawal->isForcePaid() && $provider !== null) {
                 // NB: il vous faut un numéro de téléphone bénéficiaire pour l'agence.
                 // S'il n'existe pas encore sur Agency, ajoutez un champ dédié
                 // (ex: Agency::payoutMsisdn) plutôt que de réutiliser un numéro d'agent.
                 $agencyPhone = $withdrawal->getAgency()?->getPayoutMsisdn(); // à ajouter si absent
                 if ($agencyPhone) {
-                    $this->payoutService->payoutForWithdrawal($withdrawal, $withdrawal->getMethod(), $agencyPhone, $withdrawal->getAmount());
+                    $this->payoutService->payoutForWithdrawal($withdrawal, $provider->value, $agencyPhone, $withdrawal->getAmount());
                 }
             }
 

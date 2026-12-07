@@ -27,19 +27,21 @@ use Symfony\Component\Validator\Constraints as Assert;
             uriTemplate: '/partner/withdrawals',
             controller: PartnerFinanceController::class . '::createWithdrawal',
             name: 'api_partner_withdrawals_create',
-            security: "is_granted('ROLE_PARTNER') or is_granted('ROLE_ADMIN')"
+            security: "is_granted('AGENCY_ADMIN_ACCESS') or is_granted('ROLE_ADMIN')"
         ),
         new Get(
             uriTemplate: '/partner/withdrawals/{id}',
             controller: PartnerFinanceController::class . '::getWithdrawal',
             name: 'api_partner_withdrawals_detail',
-            security: "is_granted('ROLE_PARTNER') or is_granted('ROLE_ADMIN')"
+            security: "is_granted('AGENCY_ADMIN_ACCESS') or is_granted('ROLE_ADMIN')",
+            normalizationContext: ['groups' => ['withdrawal:partner:read']]
         ),
         new GetCollection(
             uriTemplate: '/partner/withdrawals',
             controller: PartnerFinanceController::class . '::listWithdrawals',
             name: 'api_partner_withdrawals_list',
-            security: "is_granted('ROLE_PARTNER') or is_granted('ROLE_ADMIN')"
+            security: "is_granted('AGENCY_ADMIN_ACCESS') or is_granted('ROLE_ADMIN')",
+            normalizationContext: ['groups' => ['withdrawal:partner:read']]
         ),
         // Traitement admin : ces routes gèrent les demandes de retrait côté administration
         new GetCollection(
