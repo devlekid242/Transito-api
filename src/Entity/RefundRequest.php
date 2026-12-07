@@ -10,6 +10,7 @@ use App\Entity\PaymentLog;
 use App\Entity\ReservationReschedule;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
+use App\Service\XafAmount;
 use Symfony\Component\Serializer\Attribute\Groups;
 use Symfony\Component\Validator\Constraints as Assert;
 
@@ -76,16 +77,16 @@ class RefundRequest
     private ?User $requestedBy = null;
 
     // Montant du remboursement demandé
-    #[ORM\Column(name: 'requested_amount', type: Types::DECIMAL, precision: 10, scale: 2)]
+    #[ORM\Column(name: 'requested_amount', type: Types::BIGINT)]
     #[Assert\NotBlank(message: 'Le montant est obligatoire.')]
     #[Assert\Positive(message: 'Le montant doit être positif.')]
     #[Groups(['refund:read', 'refund:write'])]
-    private ?string $requestedAmount = null;
+    private ?int $requestedAmount = null;
 
     // Montant réellement remboursé (peut être différent si remboursement partiel)
-    #[ORM\Column(name: 'refunded_amount', type: Types::DECIMAL, precision: 10, scale: 2, options: ['default' => '0.00'])]
+    #[ORM\Column(name: 'refunded_amount', type: Types::BIGINT, options: ['default' => 0])]
     #[Groups(['refund:read'])]
-    private string $refundedAmount = '0.00';
+    private int $refundedAmount = 0;
 
     // Raison de la demande de remboursement
     #[ORM\Column(name: 'reason', type: Types::TEXT)]
@@ -221,25 +222,25 @@ class RefundRequest
         return $this;
     }
 
-    public function getRequestedAmount(): ?string
+    public function getRequestedAmount(): ?int
     {
         return $this->requestedAmount;
     }
 
-    public function setRequestedAmount(string $requestedAmount): static
+    public function setRequestedAmount(int|string $requestedAmount): static
     {
-        $this->requestedAmount = $requestedAmount;
+        $this->requestedAmount = XafAmount::parse($requestedAmount, 'refund.requestedAmount');
         return $this;
     }
 
-    public function getRefundedAmount(): string
+    public function getRefundedAmount(): int
     {
         return $this->refundedAmount;
     }
 
-    public function setRefundedAmount(string $refundedAmount): static
+    public function setRefundedAmount(int|string $refundedAmount): static
     {
-        $this->refundedAmount = $refundedAmount;
+        $this->refundedAmount = XafAmount::parse($refundedAmount, 'refund.refundedAmount');
         return $this;
     }
 
@@ -326,7 +327,7 @@ class RefundRequest
     }
 
     /** Returns the integer-XAF amount owed to the agency or requested for a reschedule refund. */
-    public function getNetAmount(): string
+    public function getNetAmount(): int
     {
         $reservation = $this->getReservation();
         if (!$reservation) {
@@ -346,6 +347,6 @@ class RefundRequest
             throw new \LogicException('Le snapshot ticket_amount est requis pour calculer le remboursement.');
         }
 
-        return $ticketAmount . '.00';
+        return $ticketAmount;
     }
 }

@@ -4,6 +4,7 @@ namespace App\Entity;
 
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
+use App\Service\XafAmount;
 
 #[ORM\Entity]
 #[ORM\Table(name: 'payment_intents')]
@@ -37,8 +38,8 @@ class PaymentIntent
     #[ORM\Column(length: 40)]
     private string $purpose = self::PURPOSE_RESCHEDULE;
 
-    #[ORM\Column(type: Types::DECIMAL, precision: 10, scale: 2)]
-    private string $amount = '0.00';
+    #[ORM\Column(type: Types::BIGINT)]
+    private int $amount = 0;
 
     #[ORM\Column(length: 30)]
     private string $status = self::STATUS_PENDING;
@@ -77,8 +78,16 @@ class PaymentIntent
     public function setReschedule(ReservationReschedule $reschedule): static { $this->reschedule = $reschedule; return $this; }
     public function getPurpose(): string { return $this->purpose; }
     public function setPurpose(string $purpose): static { $this->purpose = $purpose; return $this; }
-    public function getAmount(): string { return $this->amount; }
-    public function setAmount(string $amount): static { $this->amount = $amount; return $this; }
+    public function getAmount(): int { return $this->amount; }
+    public function setAmount(int|string $amount): static
+    {
+        $amount = XafAmount::parse($amount, 'paymentIntent.amount');
+        if ($amount < 0) {
+            throw new \InvalidArgumentException('Le montant de l’intention ne peut pas être négatif.');
+        }
+        $this->amount = $amount;
+        return $this;
+    }
     public function getStatus(): string { return $this->status; }
     public function setStatus(string $status): static { $this->status = $status; return $this; }
     public function getOperator(): string { return $this->operator; }

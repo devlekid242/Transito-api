@@ -6,6 +6,7 @@ use ApiPlatform\Metadata\ApiResource;
 use App\Repository\TicketRepository;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
+use App\Service\XafAmount;
 use Symfony\Component\Serializer\Attribute\Groups;
 use Symfony\Component\Validator\Constraints as Assert;
 use ApiPlatform\Metadata\Get;
@@ -100,8 +101,8 @@ class Ticket
     private string $status = 'en_attente';
 
     /** @deprecated Legacy decimal settlement snapshot. */
-    #[ORM\Column(name: 'settlement_amount', type: Types::DECIMAL, precision: 12, scale: 2, nullable: true)]
-    private ?string $settlementAmount = null;
+    #[ORM\Column(name: 'settlement_amount', type: Types::BIGINT, nullable: true)]
+    private ?int $settlementAmount = null;
 
     #[ORM\Column(name: 'ticket_amount', type: Types::INTEGER, nullable: true)]
     private ?int $ticketAmount = null;
@@ -209,13 +210,17 @@ class Ticket
         return $this;
     }
 
-    public function getSettlementAmount(): ?string
+    public function getSettlementAmount(): ?int
     {
         return $this->settlementAmount;
     }
 
-    public function setSettlementAmount(?string $settlementAmount): static
+    public function setSettlementAmount(int|string|null $settlementAmount): static
     {
+        $settlementAmount = $settlementAmount === null ? null : XafAmount::parse($settlementAmount, 'ticket.settlementAmount');
+        if ($settlementAmount !== null && $settlementAmount < 0) {
+            throw new \InvalidArgumentException('Le montant de règlement du billet ne peut pas être négatif.');
+        }
         $this->settlementAmount = $settlementAmount;
         return $this;
     }

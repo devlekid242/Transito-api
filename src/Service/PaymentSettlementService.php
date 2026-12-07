@@ -29,11 +29,12 @@ final class PaymentSettlementService
         PaymentLog $paymentLog,
         string $status,
         ?string $providerReference,
-        string $amount,
+        int|string $amount,
         \DateTimeImmutable $paidAt,
         string $rawResponse,
         bool $preExpirationCheck = false,
     ): array {
+        $amount = XafAmount::parse($amount, 'paymentSettlement.amount');
         $connection = $this->em->getConnection();
         $connection->beginTransaction();
         $notification = null;
@@ -62,7 +63,7 @@ final class PaymentSettlementService
                 throw new \RuntimeException('Reservation not found.');
             }
 
-            if (bccomp((string) $log->getAmount(), $amount, 2) !== 0) {
+            if ($log->getAmount() !== $amount) {
                 throw new \RuntimeException('Payment amount mismatch.');
             }
             if (!in_array($status, ['PENDING', 'SUCCESS', 'FAILED'], true)) {

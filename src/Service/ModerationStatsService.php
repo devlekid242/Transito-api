@@ -692,7 +692,7 @@ class ModerationStatsService
         $result = $qb->getQuery()->getResult();
         $data = $result[0] ?? [];
 
-        $totalAmount = (float) ($data['totalAmount'] ?? 0);
+        $totalAmount = XafAmount::parse($data['totalAmount'] ?? 0, 'moderation.totalPaymentAmount');
         $totalTransactions = (int) ($data['totalTransactions'] ?? 0);
 
         $successfulPayments = $this->countPaymentsByStatus('SUCCESS', $startDate, $endDate, $agencyIds);
@@ -778,7 +778,7 @@ class ModerationStatsService
 
             foreach ($results as $row) {
                 if ($row['month'] === $monthKey) {
-                    $data[] = (float) ($row['amount'] ?? 0);
+                    $data[] = XafAmount::parse($row['amount'] ?? 0, 'moderation.monthlyRevenue');
                     $found = true;
                     break;
                 }
@@ -910,7 +910,7 @@ class ModerationStatsService
 
         return [
             'reservations' => (int) ($reservations ?? 0),
-            'revenue' => (float) ($revenue ?? 0),
+            'revenue' => XafAmount::parse($revenue ?? 0, 'moderation.agencyRevenue'),
             'fillRate' => round($fillRatePercentage, 2),
             'cancellationRate' => round($cancellationRate, 2),
             'avgRating' => 4.5, // Default rating, can be enhanced with actual rating system
@@ -1116,7 +1116,7 @@ class ModerationStatsService
 
         foreach ($results as $row) {
             $labels[] = $this->formatPeriodLabel($row['period'], $period);
-            $data[] = (float) ($row['amount'] ?? 0);
+            $data[] = XafAmount::parse($row['amount'] ?? 0, 'moderation.revenueSeries');
         }
 
         return [

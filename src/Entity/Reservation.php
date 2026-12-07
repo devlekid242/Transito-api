@@ -96,8 +96,8 @@ class Reservation
     private ?ReservationPriceSnapshot $currentPriceSnapshot = null;
 
     /** @deprecated Legacy decimal field; new reservations use gateway_fee_amount. */
-    #[ORM\Column(name: 'momo_fee_amount', type: Types::DECIMAL, precision: 10, scale: 2, nullable: true)]
-    private ?string $momoFeeAmount = null;
+    #[ORM\Column(name: 'momo_fee_amount', type: Types::BIGINT, nullable: true)]
+    private ?int $momoFeeAmount = null;
 
     #[ORM\Column(name: 'payment_phone', length: 20)]
     #[Assert\NotBlank(message: "Le numéro mobile utilisé pour le prélèvement est obligatoire.")]
@@ -382,13 +382,16 @@ class Reservation
         return $this->currency;
     }
 
-    public function getMomoFeeAmount(): ?string
+    public function getMomoFeeAmount(): ?int
     {
         return $this->momoFeeAmount;
     }
 
-    public function setMomoFeeAmount(?string $momoFeeAmount): static
+    public function setMomoFeeAmount(?int $momoFeeAmount): static
     {
+        if ($momoFeeAmount !== null && $momoFeeAmount < 0) {
+            throw new \InvalidArgumentException('Le frais Mobile Money ne peut pas être négatif.');
+        }
         $this->momoFeeAmount = $momoFeeAmount;
         return $this;
     }

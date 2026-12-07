@@ -13,6 +13,7 @@ use App\Repository\PaymentLogRepository;
 use App\Repository\ReservationRepository;
 use App\Repository\TicketRepository;
 use App\Repository\TripRepository;
+use App\Service\XafAmount;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -63,7 +64,7 @@ class ClientController extends AbstractController
             ->setParameter('now', new \DateTime())
             ->getQuery()->getSingleScalarResult();
 
-        $spent = '0.00';
+        $spent = 0;
         $rows = $reservations->createQueryBuilder('r')
             ->select('r.totalAmount')
             ->where('r.user = :user')
@@ -72,8 +73,8 @@ class ClientController extends AbstractController
             ->setParameter('statuses', ['paye', 'rembourse'])
             ->getQuery()->getArrayResult();
         foreach ($rows as $row) {
-            $amount = (string) ($row['totalAmount'] ?? '0.00');
-            $spent = bcadd($spent, $amount, 2);
+            $amount = XafAmount::parse($row['totalAmount'] ?? 0, 'client.totalBookedAmount');
+            $spent = XafAmount::add($spent, $amount);
         }
 
         return $this->json([

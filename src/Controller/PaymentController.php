@@ -15,6 +15,7 @@ use App\Service\AuditLogger;
 use App\Service\NotificationBroadcastService;
 use App\Service\WalletService;
 use App\Service\PaymentSettlementService;
+use App\Service\XafAmount;
 use App\Service\MomoFeeService;
 use App\Service\RescheduleService;
 use App\Service\MobileMoney\MobileMoneyGatewayFactory;
@@ -53,26 +54,15 @@ class PaymentController extends AbstractController
     ) {}
 
 
-    /** Normalise un montant reçu en texte sans passer par un float. */
-    private function normalizeMoneyAmount(mixed $value): ?string
+    private function normalizeXafAmount(mixed $value): ?int
     {
-        if (is_int($value)) {
-            return number_format($value, 2, '.', '');
-        }
-        if (is_float($value)) {
-            // JSON numbers peuvent arriver en float ; on ne fait qu'un formatage
-            // final, sans utiliser le float pour les opérations financières.
-            $value = (string) $value;
-        }
-        if (!is_string($value)) {
+        try {
+            $amount = XafAmount::parse($value, 'payment.amount');
+        } catch (\InvalidArgumentException|\OverflowException) {
             return null;
         }
-        $value = trim($value);
-        if ($value === '' || !preg_match('/^\d+(?:\.\d{1,2})?$/', $value)) {
-            return null;
-        }
-        [$whole, $fraction] = array_pad(explode('.', $value, 2), 2, '');
-        return $whole . '.' . str_pad($fraction, 2, '0');
+
+        return $amount > 0 ? $amount : null;
     }
 
     public function initiate(Request $request): JsonResponse
@@ -203,7 +193,7 @@ class PaymentController extends AbstractController
             $log->setOperator($method);
             $reference = Uuid4Generator::generate();
             $log->setReference($reference);
-            $log->setAmount((string) $amount);
+            $log->setAmount($amount);
             $log->setStatus('PENDING');
             $log->setRawResponse(null);
 
@@ -220,7 +210,7 @@ class PaymentController extends AbstractController
                 $gateway = $this->mobileMoneyGatewayFactory->get($method);
                 $gateway->requestToPay(
                     referenceId: $reference,               // même valeur que PaymentLog::reference
-                    amount: (string) $amount,
+                    amount: XafAmount::providerAmount($amount),
                     msisdn: $reservation->getPaymentPhone(),
                     externalId: $reference,
                     payerMessage: MobileMoneyTextSanitizer::sanitize(sprintf('Reservation #%d', $reservation->getId())),
@@ -322,7 +312,7 @@ class PaymentController extends AbstractController
         try {
             $this->mobileMoneyGatewayFactory->get($intent->getOperator())->requestToPay(
                 referenceId: $intent->getReference(),
-                amount: $intent->getAmount(),
+                amount: XafAmount::providerAmount($intent->getAmount()),
                 msisdn: $reservation->getPaymentPhone(),
                 externalId: $intent->getReference(),
                 payerMessage: MobileMoneyTextSanitizer::sanitize(sprintf('Reschedule #%d', $adjustment->getId())),
@@ -525,9 +515,9 @@ class PaymentController extends AbstractController
         $reference = $data['reference'] ?? $data['transactionId'] ?? null;
         $providerReference = $data['providerReference'] ?? $data['provider_reference'] ?? null;
         $status = strtoupper((string) ($data['status'] ?? ''));
-        $amount = $this->normalizeMoneyAmount($data['amount'] ?? null);
+        $amount = $this->normalizeXafAmount($data['amount'] ?? null);
         $paidAtRaw = $data['paidAt'] ?? $data['paid_at'] ?? null;
-        if (!$reference || !$amount || !$paidAtRaw || !in_array($status, ['SUCCESS', 'FAILED'], true)
+        if (!$reference || $amount === null || !$paidAtRaw || !in_array($status, ['SUCCESS', 'FAILED'], true)
             || ($status === 'SUCCESS' && !$providerReference)) {
             return new JsonResponse(['error' => 'reference, amount, paidAt and a valid status are required; SUCCESS also requires providerReference.'], 400);
         }
@@ -541,7 +531,7 @@ class PaymentController extends AbstractController
         // jamais passer dans le flux PaymentLog d'une réservation initiale.
         $intent = $this->em->getRepository(PaymentIntent::class)->findOneBy(['reference' => $reference]);
         if ($intent) {
-            if (bccomp($intent->getAmount(), $amount, 2) !== 0) {
+            if ($intent->getAmount() !== $amount) {
                 return new JsonResponse(['error' => 'Payment intent amount mismatch.'], 409);
             }
             if (in_array($intent->getStatus(), [
@@ -776,34 +766,48 @@ class PaymentController extends AbstractController
         $log = $this->em->getRepository(PaymentLog::class)->find($id);
         if (!$log) return new JsonResponse(['error' => 'Not found'], 404);
 
-        if ($log->isLatePaymentRefund()) {
-            $connection->rollBack();
-            return new JsonResponse([
-                'error' => 'Ce paiement tardif doit être remboursé auprès du fournisseur, pas débité du portefeuille de l’agence.',
-            ], 409);
+        $connection = $this->em->getConnection();
+        $connection->beginTransaction();
+
+        try {
+            if ($log->isLatePaymentRefund()) {
+                $connection->rollBack();
+                return new JsonResponse([
+                    'error' => 'Ce paiement tardif doit être remboursé auprès du fournisseur, pas débité du portefeuille de l’agence.',
+                ], 409);
+            }
+
+            $currentUser = $this->getUser();
+            $isOwner = $currentUser instanceof User
+                && $log->getReservation()?->getUser()
+                && $log->getReservation()->getUser()->getId() === $currentUser->getId();
+            $isAdmin = $currentUser instanceof User && $this->isGranted('ROLE_ADMIN');
+
+            if (!$isOwner && !$isAdmin) {
+                $connection->rollBack();
+                return new JsonResponse(['error' => 'Not found'], 404);
+            }
+
+            $response = new JsonResponse([
+                'id' => $log->getId(),
+                'reservationId' => $log->getReservation()?->getId(),
+                'amount' => $log->getAmount(),
+                'operator' => $log->getOperator(),
+                'reference' => $log->getReference(),
+                'status' => $log->getStatus(),
+                // rawResponse (payload brut de l'opérateur) réservé aux admins
+                'rawResponse' => $isAdmin ? $log->getRawResponse() : null,
+                'createdAt' => $log->getCreatedAt()?->format('c')
+            ], 200);
+
+            $connection->commit();
+            return $response;
+        } catch (\Throwable $exception) {
+            if ($connection->isTransactionActive()) {
+                $connection->rollBack();
+            }
+            throw $exception;
         }
-
-        $currentUser = $this->getUser();
-        $isOwner = $currentUser instanceof User
-            && $log->getReservation()?->getUser()
-            && $log->getReservation()->getUser()->getId() === $currentUser->getId();
-        $isAdmin = $currentUser instanceof User && $this->isGranted('ROLE_ADMIN');
-
-        if (!$isOwner && !$isAdmin) {
-            return new JsonResponse(['error' => 'Not found'], 404);
-        }
-
-        return new JsonResponse([
-            'id' => $log->getId(),
-            'reservationId' => $log->getReservation()?->getId(),
-            'amount' => $log->getAmount(),
-            'operator' => $log->getOperator(),
-            'reference' => $log->getReference(),
-            'status' => $log->getStatus(),
-            // rawResponse (payload brut de l'opérateur) réservé aux admins
-            'rawResponse' => $isAdmin ? $log->getRawResponse() : null,
-            'createdAt' => $log->getCreatedAt()?->format('c')
-        ], 200);
     }
 
     /**
@@ -926,7 +930,7 @@ class PaymentController extends AbstractController
         return new JsonResponse([
             'transactionId' => $transactionId,
             'status' => $log->getStatus(),
-            'amount' => (string) $log->getAmount(),
+            'amount' => $log->getAmount(),
             'createdAt' => $log->getCreatedAt()?->format('c')
         ], 200);
     }

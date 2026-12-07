@@ -92,9 +92,9 @@ final class InspectWalletLedgerCommand extends Command
             $blockedAfter = $row->getBlockedAfter();
             $reservedAfter = $row->getReservedAfter();
 
-            $deltaAvail = ($prev && $availAfter !== null) ? bcsub($availAfter, $prev['available'], 2) : 'N/A';
-            $deltaBlocked = ($prev && $blockedAfter !== null) ? bcsub($blockedAfter, $prev['blocked'], 2) : 'N/A';
-            $deltaReserved = ($prev && $reservedAfter !== null) ? bcsub($reservedAfter, $prev['reserved'], 2) : 'N/A';
+            $deltaAvail = ($prev && $availAfter !== null) ? $availAfter - $prev['available'] : 'N/A';
+            $deltaBlocked = ($prev && $blockedAfter !== null) ? $blockedAfter - $prev['blocked'] : 'N/A';
+            $deltaReserved = ($prev && $reservedAfter !== null) ? $reservedAfter - $prev['reserved'] : 'N/A';
 
             $ref = $row->getReservation()
                 ? 'résa#' . $row->getReservation()->getId()

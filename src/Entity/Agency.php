@@ -112,7 +112,7 @@ class Agency
     #[Groups(['agency:read', 'agency:write'])]
     private string $status = 'active';
 
-    #[ORM\Column(name: 'rating_cache', type: Types::DECIMAL, precision: 3, scale: 2, nullable: true, options: ['default' => 0.00])]
+    #[ORM\Column(name: 'rating_cache', type: Types::DECIMAL, precision: 3, scale: 2, nullable: true, options: ['default' => '0.00'])]
     #[Groups(['agency:read'])]
     private ?string $ratingCache = '0.00';
 

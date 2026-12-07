@@ -14,6 +14,7 @@ use Doctrine\DBAL\Types\Types;
 use Doctrine\Common\Collections\ArrayCollection;
 use Doctrine\Common\Collections\Collection;
 use Doctrine\ORM\Mapping as ORM;
+use App\Service\XafAmount;
 use Symfony\Component\Serializer\Attribute\Groups;
 use Symfony\Component\Validator\Constraints as Assert;
 
@@ -151,11 +152,11 @@ class Trip
     #[Groups(['trip:read', 'trip:write'])]
     private ?\DateTimeInterface $arrivalTimeOfDay = null;
 
-    #[ORM\Column(type: Types::DECIMAL, precision: 10, scale: 2)]
+    #[ORM\Column(type: Types::BIGINT)]
     #[Assert\NotBlank(message: "Le prix du ticket est obligatoire.")]
     #[Assert\Positive(message: "Le prix doit être positif.")]
     #[Groups(['trip:read', 'trip:write'])]
-    private ?string $price = null;
+    private ?int $price = null;
 
     #[ORM\Column(name: 'driver_name', length: 100, nullable: true)]
     #[Groups(['trip:read', 'trip:write'])]
@@ -349,14 +350,14 @@ class Trip
         return $this;
     }
 
-    public function getPrice(): ?string
+    public function getPrice(): ?int
     {
         return $this->price;
     }
 
-    public function setPrice(string $price): static
+    public function setPrice(int|string $price): static
     {
-        $this->price = $price;
+        $this->price = XafAmount::parse($price, 'trip.price');
         return $this;
     }
 

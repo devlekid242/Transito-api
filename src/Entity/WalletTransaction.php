@@ -5,6 +5,7 @@ namespace App\Entity;
 use ApiPlatform\Metadata\ApiResource;
 use ApiPlatform\Metadata\GetCollection;
 use App\Repository\WalletTransactionRepository;
+use App\Service\XafAmount;
 use Doctrine\DBAL\Types\Types;
 use ReflectionClass;
 use Doctrine\ORM\Mapping as ORM;
@@ -100,33 +101,33 @@ class WalletTransaction
     #[ORM\Column(name: 'idempotency_scope', length: 150, nullable: true)]
     private ?string $idempotencyScope = null;
 
-    #[ORM\Column(type: Types::DECIMAL, precision: 12, scale: 2)]
+    #[ORM\Column(type: Types::BIGINT)]
     #[Groups(['wallet_tx:read'])]
-    private ?string $amount = null;
+    private ?int $amount = null;
 
-    #[ORM\Column(name: 'fee_amount', type: Types::DECIMAL, precision: 12, scale: 2, options: ['default' => '0.00'])]
+    #[ORM\Column(name: 'fee_amount', type: Types::BIGINT, options: ['default' => 0])]
     #[Groups(['wallet_tx:read'])]
-    private string $feeAmount = '0.00';
+    private int $feeAmount = 0;
 
     // Solde disponible du portefeuille juste après ce mouvement (utile pour l'audit)
-    #[ORM\Column(name: 'balance_after', type: Types::DECIMAL, precision: 12, scale: 2)]
+    #[ORM\Column(name: 'balance_after', type: Types::BIGINT)]
     #[Groups(['wallet_tx:read'])]
-    private ?string $balanceAfter = null;
+    private ?int $balanceAfter = null;
 
     // Snapshots des trois poches du wallet après chaque écriture.
     // Ils permettent une réconciliation réelle du ledger, y compris lorsque
     // le mouvement touche blocked/reserved sans modifier available.
-    #[ORM\Column(name: 'available_after', type: Types::DECIMAL, precision: 12, scale: 2, nullable: true)]
+    #[ORM\Column(name: 'available_after', type: Types::BIGINT, nullable: true)]
     #[Groups(['wallet_tx:read'])]
-    private ?string $availableAfter = null;
+    private ?int $availableAfter = null;
 
-    #[ORM\Column(name: 'blocked_after', type: Types::DECIMAL, precision: 12, scale: 2, nullable: true)]
+    #[ORM\Column(name: 'blocked_after', type: Types::BIGINT, nullable: true)]
     #[Groups(['wallet_tx:read'])]
-    private ?string $blockedAfter = null;
+    private ?int $blockedAfter = null;
 
-    #[ORM\Column(name: 'reserved_after', type: Types::DECIMAL, precision: 12, scale: 2, nullable: true)]
+    #[ORM\Column(name: 'reserved_after', type: Types::BIGINT, nullable: true)]
     #[Groups(['wallet_tx:read'])]
-    private ?string $reservedAfter = null;
+    private ?int $reservedAfter = null;
 
     #[ORM\ManyToOne(targetEntity: Reservation::class)]
     #[ORM\JoinColumn(name: 'reservation_id', referencedColumnName: 'id', nullable: true, onDelete: 'SET NULL')]
@@ -248,68 +249,92 @@ class WalletTransaction
         return $id;
     }
 
-    public function getAmount(): ?string
+    public function getAmount(): ?int
     {
         return $this->amount;
     }
 
-    public function setAmount(string $amount): static
+    public function setAmount(int|string $amount): static
     {
+        $amount = XafAmount::parse($amount, 'walletTransaction.amount');
+        if ($amount < 0) {
+            throw new \InvalidArgumentException('Le montant du mouvement doit être positif ou nul.');
+        }
         $this->amount = $amount;
         return $this;
     }
 
-    public function getFeeAmount(): string
+    public function getFeeAmount(): int
     {
         return $this->feeAmount;
     }
 
-    public function setFeeAmount(string $feeAmount): static
+    public function setFeeAmount(int|string $feeAmount): static
     {
+        $feeAmount = XafAmount::parse($feeAmount, 'walletTransaction.feeAmount');
+        if ($feeAmount < 0) {
+            throw new \InvalidArgumentException('Les frais du mouvement doivent être positifs ou nuls.');
+        }
         $this->feeAmount = $feeAmount;
         return $this;
     }
 
-    public function getBalanceAfter(): ?string
+    public function getBalanceAfter(): ?int
     {
         return $this->balanceAfter;
     }
 
-    public function setBalanceAfter(string $balanceAfter): static
+    public function setBalanceAfter(int|string $balanceAfter): static
     {
+        $balanceAfter = XafAmount::parse($balanceAfter, 'walletTransaction.balanceAfter');
+        if ($balanceAfter < 0) {
+            throw new \InvalidArgumentException('Le solde après mouvement ne peut pas être négatif.');
+        }
         $this->balanceAfter = $balanceAfter;
         return $this;
     }
 
-    public function getAvailableAfter(): ?string
+    public function getAvailableAfter(): ?int
     {
         return $this->availableAfter;
     }
 
-    public function setAvailableAfter(?string $availableAfter): static
+    public function setAvailableAfter(int|string|null $availableAfter): static
     {
+        $availableAfter = $availableAfter === null ? null : XafAmount::parse($availableAfter, 'walletTransaction.availableAfter');
+        if ($availableAfter !== null && $availableAfter < 0) {
+            throw new \InvalidArgumentException('Le solde disponible après mouvement ne peut pas être négatif.');
+        }
         $this->availableAfter = $availableAfter;
         return $this;
     }
 
-    public function getBlockedAfter(): ?string
+    public function getBlockedAfter(): ?int
     {
         return $this->blockedAfter;
     }
 
-    public function setBlockedAfter(?string $blockedAfter): static
+    public function setBlockedAfter(int|string|null $blockedAfter): static
     {
+        $blockedAfter = $blockedAfter === null ? null : XafAmount::parse($blockedAfter, 'walletTransaction.blockedAfter');
+        if ($blockedAfter !== null && $blockedAfter < 0) {
+            throw new \InvalidArgumentException('Le solde bloqué après mouvement ne peut pas être négatif.');
+        }
         $this->blockedAfter = $blockedAfter;
         return $this;
     }
 
-    public function getReservedAfter(): ?string
+    public function getReservedAfter(): ?int
     {
         return $this->reservedAfter;
     }
 
-    public function setReservedAfter(?string $reservedAfter): static
+    public function setReservedAfter(int|string|null $reservedAfter): static
     {
+        $reservedAfter = $reservedAfter === null ? null : XafAmount::parse($reservedAfter, 'walletTransaction.reservedAfter');
+        if ($reservedAfter !== null && $reservedAfter < 0) {
+            throw new \InvalidArgumentException('Le solde réservé après mouvement ne peut pas être négatif.');
+        }
         $this->reservedAfter = $reservedAfter;
         return $this;
     }

@@ -3,6 +3,7 @@
 namespace App\Repository;
 
 use App\Entity\WithdrawalRequest;
+use App\Service\XafAmount;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
 use Doctrine\Persistence\ManagerRegistry;
 
@@ -29,7 +30,7 @@ class WithdrawalRequestRepository extends ServiceEntityRepository
     /**
      * Get total amount of pending withdrawal requests.
      */
-    public function getPendingWithdrawalsAmount(): string
+    public function getPendingWithdrawalsAmount(): int
     {
         $result = $this->createQueryBuilder('wr')
             ->select('SUM(wr.amount) as total')
@@ -38,7 +39,7 @@ class WithdrawalRequestRepository extends ServiceEntityRepository
             ->getQuery()
             ->getSingleScalarResult();
         
-        return $result ?? '0.00';
+        return XafAmount::parse($result ?? 0, 'withdrawals.pending');
     }
 
     /**
@@ -92,7 +93,7 @@ class WithdrawalRequestRepository extends ServiceEntityRepository
     /**
      * Get the total amount of pending withdrawals for a specific agency
      */
-    public function getPendingWithdrawalsAmountForAgency($agency): string
+    public function getPendingWithdrawalsAmountForAgency($agency): int
     {
         $result = $this->createQueryBuilder('wr')
             ->select('SUM(wr.amount) as total')
@@ -103,6 +104,6 @@ class WithdrawalRequestRepository extends ServiceEntityRepository
             ->getQuery()
             ->getSingleScalarResult();
 
-        return $result ?? '0.00';
+        return XafAmount::parse($result ?? 0, 'withdrawals.pendingAgency');
     }
 }

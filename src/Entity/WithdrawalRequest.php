@@ -11,6 +11,7 @@ use App\Controller\Admin\AdminWithdrawalController;
 use App\Entity\Agency;
 use App\Entity\User;
 use App\Repository\WithdrawalRequestRepository;
+use App\Service\XafAmount;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
 use Symfony\Component\Serializer\Attribute\Groups;
@@ -99,11 +100,11 @@ class WithdrawalRequest
     #[Groups(['withdrawal:admin:read'])]
     private ?User $requestedBy = null;
 
-    #[ORM\Column(type: Types::DECIMAL, precision: 10, scale: 2)]
+    #[ORM\Column(type: Types::BIGINT)]
     #[Assert\NotBlank(message: 'Le montant est obligatoire.')]
     #[Assert\Positive(message: 'Le montant doit être positif.')]
     #[Groups(['withdrawal:admin:read', 'withdrawal:partner:read', 'withdrawal:write'])]
-    private ?string $amount = null;
+    private ?int $amount = null;
 
     #[ORM\Column(length: 50)]
     #[Assert\NotBlank(message: 'La méthode de retrait est obligatoire.')]
@@ -180,14 +181,14 @@ class WithdrawalRequest
         return $this;
     }
 
-    public function getAmount(): ?string
+    public function getAmount(): ?int
     {
         return $this->amount;
     }
 
-    public function setAmount(string $amount): static
+    public function setAmount(int|string $amount): static
     {
-        $this->amount = $amount;
+        $this->amount = XafAmount::parse($amount, 'withdrawal.amount');
         return $this;
     }
 

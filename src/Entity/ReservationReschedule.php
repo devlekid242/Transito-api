@@ -31,14 +31,14 @@ class ReservationReschedule
     #[ORM\JoinColumn(name: 'to_trip_id', referencedColumnName: 'id', nullable: false)]
     private ?Trip $toTrip = null;
 
-    #[ORM\Column(name: 'old_total', type: Types::DECIMAL, precision: 10, scale: 2)]
-    private string $oldTotal = '0.00';
+    #[ORM\Column(name: 'old_total', type: Types::BIGINT)]
+    private int $oldTotal = 0;
 
-    #[ORM\Column(name: 'new_total', type: Types::DECIMAL, precision: 10, scale: 2)]
-    private string $newTotal = '0.00';
+    #[ORM\Column(name: 'new_total', type: Types::BIGINT)]
+    private int $newTotal = 0;
 
-    #[ORM\Column(type: Types::DECIMAL, precision: 10, scale: 2)]
-    private string $difference = '0.00';
+    #[ORM\Column(type: Types::BIGINT)]
+    private int $difference = 0;
 
     #[ORM\Column(name: 'ticket_amount_delta', type: Types::INTEGER, options: ['default' => 0])]
     private int $ticketAmountDelta = 0;
@@ -79,12 +79,12 @@ class ReservationReschedule
     public function setFromTrip(Trip $trip): static { $this->fromTrip = $trip; return $this; }
     public function getToTrip(): ?Trip { return $this->toTrip; }
     public function setToTrip(Trip $trip): static { $this->toTrip = $trip; return $this; }
-    public function getOldTotal(): string { return $this->oldTotal; }
-    public function setOldTotal(string $value): static { $this->oldTotal = $value; return $this; }
-    public function getNewTotal(): string { return $this->newTotal; }
-    public function setNewTotal(string $value): static { $this->newTotal = $value; return $this; }
-    public function getDifference(): string { return $this->difference; }
-    public function setDifference(string $value): static { $this->difference = $value; return $this; }
+    public function getOldTotal(): int { return $this->oldTotal; }
+    public function setOldTotal(int $value): static { $this->oldTotal = $value; return $this; }
+    public function getNewTotal(): int { return $this->newTotal; }
+    public function setNewTotal(int $value): static { $this->newTotal = $value; return $this; }
+    public function getDifference(): int { return $this->difference; }
+    public function setDifference(int $value): static { $this->difference = $value; return $this; }
     public function getTicketAmountDelta(): int { return $this->ticketAmountDelta; }
     public function setTicketAmountDelta(int $value): static { $this->ticketAmountDelta = $value; return $this; }
     public function getAdjustmentPaymentAmount(): int { return $this->adjustmentPaymentAmount; }

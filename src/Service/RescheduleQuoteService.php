@@ -15,7 +15,7 @@ final class RescheduleQuoteService
         private PricingService $pricingService,
     ) {}
 
-    /** @return array{fromTrip:Trip,newTrip:Trip,tickets:array,seatNumbers:array,oldTotal:string,newTotal:string,difference:string,direction:string,ticketAmountDelta:int,adjustmentPaymentAmount:int,gatewayFeeDelta:int,refundAmount:int,newTicketAmount:int} */
+    /** @return array{fromTrip:Trip,newTrip:Trip,tickets:array,seatNumbers:array,oldTotal:int,newTotal:int,difference:int,direction:string,ticketAmountDelta:int,adjustmentPaymentAmount:int,gatewayFeeDelta:int,refundAmount:int,newTicketAmount:int} */
     public function quote(Reservation $reservation, int $newTripId, ?array $requestedSeats): array
     {
         if ($reservation->getPaymentStatus() !== 'paye') {
@@ -147,16 +147,14 @@ final class RescheduleQuoteService
             throw new \OverflowException('Le total payé après report dépasse la capacité XAF.');
         }
         $newTotalXaf = $oldTotalXaf + $adjustmentPaymentAmount - $refundAmount;
-        $difference = $ticketAmountDelta . '.00';
-
         return [
             'fromTrip' => $fromTrip,
             'newTrip' => $newTrip,
             'tickets' => $tickets,
             'seatNumbers' => $seatNumbers,
-            'oldTotal' => $oldTotalXaf . '.00',
-            'newTotal' => $newTotalXaf . '.00',
-            'difference' => $difference,
+            'oldTotal' => $oldTotalXaf,
+            'newTotal' => $newTotalXaf,
+            'difference' => $ticketAmountDelta,
             'direction' => $direction,
             'ticketAmountDelta' => $ticketAmountDelta,
             'adjustmentPaymentAmount' => $adjustmentPaymentAmount,

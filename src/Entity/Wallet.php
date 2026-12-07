@@ -5,6 +5,7 @@ namespace App\Entity;
 use ApiPlatform\Metadata\ApiResource;
 use ApiPlatform\Metadata\Get;
 use App\Repository\WalletRepository;
+use App\Service\XafAmount;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
 use Symfony\Component\Serializer\Attribute\Groups;
@@ -47,29 +48,29 @@ class Wallet
     private string $type = self::TYPE_AGENCY;
 
     // Solde immédiatement disponible pour une demande de retrait
-    #[ORM\Column(name: 'available_balance', type: Types::DECIMAL, precision: 12, scale: 2, options: ['default' => '0.00'])]
+    #[ORM\Column(name: 'available_balance', type: Types::BIGINT, options: ['default' => 0])]
     #[Groups(['wallet:read'])]
-    private string $availableBalance = '0.00';
+    private int $availableBalance = 0;
 
     // Fonds bloqués en attente d'embarquement des passagers (réservation payée mais billets non encore validés)
-    #[ORM\Column(name: 'blocked_balance', type: Types::DECIMAL, precision: 12, scale: 2, options: ['default' => '0.00'])]
+    #[ORM\Column(name: 'blocked_balance', type: Types::BIGINT, options: ['default' => 0])]
     #[Groups(['wallet:read'])]
-    private string $blockedBalance = '0.00';
+    private int $blockedBalance = 0;
 
     // Fonds bloqués le temps qu'une demande de retrait en cours soit traitée par l'admin
-    #[ORM\Column(name: 'reserved_balance', type: Types::DECIMAL, precision: 12, scale: 2, options: ['default' => '0.00'])]
+    #[ORM\Column(name: 'reserved_balance', type: Types::BIGINT, options: ['default' => 0])]
     #[Groups(['wallet:read'])]
-    private string $reservedBalance = '0.00';
+    private int $reservedBalance = 0;
 
     // Cumul historique des gains nets crédités (indicatif, ne diminue jamais)
-    #[ORM\Column(name: 'total_earned', type: Types::DECIMAL, precision: 12, scale: 2, options: ['default' => '0.00'])]
+    #[ORM\Column(name: 'total_earned', type: Types::BIGINT, options: ['default' => 0])]
     #[Groups(['wallet:read'])]
-    private string $totalEarned = '0.00';
+    private int $totalEarned = 0;
 
     // Cumul historique des montants effectivement versés à l'agence
-    #[ORM\Column(name: 'total_withdrawn', type: Types::DECIMAL, precision: 12, scale: 2, options: ['default' => '0.00'])]
+    #[ORM\Column(name: 'total_withdrawn', type: Types::BIGINT, options: ['default' => 0])]
     #[Groups(['wallet:read'])]
-    private string $totalWithdrawn = '0.00';
+    private int $totalWithdrawn = 0;
 
     // Statut de gel du portefeuille : false = actif, true = gelé
     #[ORM\Column(name: 'is_frozen', type: Types::BOOLEAN, options: ['default' => false])]
@@ -156,57 +157,67 @@ class Wallet
         return $this->type === self::TYPE_AGENCY;
     }
 
-    public function getAvailableBalance(): string
+    public function getAvailableBalance(): int
     {
         return $this->availableBalance;
     }
 
-    public function setAvailableBalance(string $availableBalance): static
+    public function setAvailableBalance(int|string $availableBalance): static
     {
+        $availableBalance = XafAmount::parse($availableBalance, 'wallet.availableBalance');
+        $this->assertNonNegative($availableBalance);
         $this->availableBalance = $availableBalance;
         return $this;
     }
 
-    public function getBlockedBalance(): string
+    public function getBlockedBalance(): int
     {
         return $this->blockedBalance;
     }
 
-    public function setBlockedBalance(string $blockedBalance): static
+    public function setBlockedBalance(int|string $blockedBalance): static
     {
+        $blockedBalance = XafAmount::parse($blockedBalance, 'wallet.blockedBalance');
+        $this->assertNonNegative($blockedBalance);
         $this->blockedBalance = $blockedBalance;
         return $this;
     }
 
-    public function getReservedBalance(): string
+    public function getReservedBalance(): int
     {
         return $this->reservedBalance;
     }
 
-    public function setReservedBalance(string $reservedBalance): static
+    public function setReservedBalance(int|string $reservedBalance): static
     {
+        $reservedBalance = XafAmount::parse($reservedBalance, 'wallet.reservedBalance');
+        $this->assertNonNegative($reservedBalance);
         $this->reservedBalance = $reservedBalance;
         return $this;
     }
 
-    public function getTotalEarned(): string
+    public function getTotalEarned(): int
     {
         return $this->totalEarned;
     }
 
-    public function setTotalEarned(string $totalEarned): static
+    public function setTotalEarned(int|string $totalEarned): static
     {
+        $totalEarned = XafAmount::parse($totalEarned, 'wallet.totalEarned');
+        $this->assertNonNegative($totalEarned);
         $this->totalEarned = $totalEarned;
         return $this;
     }
 
-    public function getTotalWithdrawn(): string
+    public function getTotalWithdrawn(): int
     {
         return $this->totalWithdrawn;
     }
 
-    public function setTotalWithdrawn(string $totalWithdrawn): static
+    public function setTotalWithdrawn(int|string $totalWithdrawn): static
     {
+        $totalWithdrawn = XafAmount::parse($totalWithdrawn, 'wallet.totalWithdrawn');
+        $this->assertNonNegative($totalWithdrawn);
         $this->totalWithdrawn = $totalWithdrawn;
         return $this;
     }
@@ -248,18 +259,17 @@ class Wallet
      * Get the total balance (available + reserved + blocked).
      * Total value of all agency funds currently managed in the system.
      */
-    public function getTotalBalance(): string
+    public function getTotalBalance(): int
     {
-        $sum = bcadd($this->availableBalance, $this->reservedBalance, 2);
-        return bcadd($sum, $this->blockedBalance, 2);
+        return XafAmount::add(XafAmount::add($this->availableBalance, $this->reservedBalance), $this->blockedBalance);
     }
 
     /**
      * Get the net accessible balance (available + reserved).
      */
-    public function getNetAccessibleBalance(): string
+    public function getNetAccessibleBalance(): int
     {
-        return bcadd($this->availableBalance, $this->reservedBalance, 2);
+        return XafAmount::add($this->availableBalance, $this->reservedBalance);
     }
 
     /**
@@ -295,5 +305,12 @@ class Wallet
     {
         $this->updatedAt = new \DateTime();
         return $this;
+    }
+
+    private function assertNonNegative(int $amount): void
+    {
+        if ($amount < 0) {
+            throw new \InvalidArgumentException('Un solde XAF ne peut pas être négatif.');
+        }
     }
 }

@@ -73,7 +73,7 @@ final class TripCancellationService
             $pendingNotifications = [];
             $activeTicketCount = 0;
             $refundRequests = 0;
-            $refundableTotal = '0.00';
+            $refundableTotal = 0;
 
             foreach ($reservations as $reservation) {
                 /** @var Reservation $reservation */
@@ -93,7 +93,7 @@ final class TripCancellationService
                 if ($reservation->getPaymentStatus() === 'paye') {
                     $paidReservations[] = $reservation;
                     $net = $this->walletService->computeReservationNetAmount($reservation);
-                    $refundableTotal = bcadd($refundableTotal, $net, 2);
+                    $refundableTotal = XafAmount::add($refundableTotal, $net);
                 }
             }
 

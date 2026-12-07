@@ -674,7 +674,7 @@ class BookingController extends AbstractController
                 }
                 $intent->setUser($user)->setReservation($reservation)->setReschedule($adjustment)
                     ->setPurpose(\App\Entity\PaymentIntent::PURPOSE_RESCHEDULE)
-                    ->setAmount($quote['adjustmentPaymentAmount'] . '.00')
+                    ->setAmount($quote['adjustmentPaymentAmount'])
                     ->setOperator($operator->value);
                 $this->em->persist($intent);
                 $this->em->flush();
@@ -691,7 +691,7 @@ class BookingController extends AbstractController
                 // DIFFERENCE only. It is explicitly linked to the reschedule
                 // so AdminRefundController cannot accidentally refund the
                 // complete original reservation amount.
-                $refundAmount = $quote['refundAmount'] . '.00';
+                $refundAmount = $quote['refundAmount'];
                 $refundRequest = new RefundRequest();
                 $refundRequest->setAgency($quote['fromTrip']->getAgency());
                 $refundRequest->setReservation($reservation);
@@ -953,12 +953,12 @@ class BookingController extends AbstractController
                 if ($ticketAmount === null) {
                     throw new \RuntimeException('Le snapshot ticket_amount est requis pour créer ce remboursement.');
                 }
-                $refundAmount = $ticketAmount . '.00';
+                $refundAmount = $ticketAmount;
                 $refundLog = new PaymentLog();
                 $refundLog->setReservation($reservation);
                 $refundLog->setOperator($this->providerResolver->tryResolve($reservation->getPaymentMethod())?->value ?? 'N/A');
                 $refundLog->setReference(uniqid('refund_', true));
-                $refundLog->setAmount((string)$refundAmount);
+                $refundLog->setAmount($refundAmount);
                 $refundLog->setStatus('REFUND_PENDING');
                 $refundLog->setRawResponse(json_encode([
                     'type' => 'refund_request',
@@ -976,7 +976,7 @@ class BookingController extends AbstractController
                 $refundRequest->setAgency($trip->getAgency());
                 $refundRequest->setReservation($reservation);
                 $refundRequest->setRequestedBy($user);
-                $refundRequest->setRequestedAmount((string)$refundAmount);
+                $refundRequest->setRequestedAmount($refundAmount);
                 $refundRequest->setReason($reason);
                 $this->em->persist($refundRequest);
             }
@@ -1199,7 +1199,7 @@ class BookingController extends AbstractController
             'passengerEmail' => $passengerEmail,
             'passengerPhone' => $passengerPhone,
             'seatNumber' => implode(', ', $seatNumbers),
-            'totalPrice' => (float)$reservation->getTotalAmount(),
+            'totalPrice' => $reservation->getTotalAmountXaf(),
             'status' => $status,
             // Renseignés par le client à la réservation (voir create()) ;
             // affichés sur le billet pour que le passager et le chauffeur
@@ -1226,7 +1226,7 @@ class BookingController extends AbstractController
                 'departureDate' => $departureDate,
                 'agencyId' => $trip->getAgency()?->getId(),
                 'agencyName' => $trip->getAgency()?->getName(),
-                'pricePerSeat' => (float)$trip->getPrice(),
+                'pricePerSeat' => $trip->getPrice(),
                 'busLicensePlate' => $bus?->getRegistrationNumber() ?? '',
             ] : null,
             'tickets' => array_map(fn($ticket) => [

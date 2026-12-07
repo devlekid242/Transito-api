@@ -8,6 +8,7 @@ use App\Repository\WalletRepository;
 use App\Repository\WalletTransactionRepository;
 use App\Repository\RefundRequestRepository;
 use App\Security\AdminRoleVoter;
+use App\Service\XafAmount;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -73,10 +74,10 @@ class AdminPlatformWalletController extends AbstractController
         $sum = [];   // [source][type] => total
         $count = []; // [source][type] => nb
         foreach ($breakdown as $row) {
-            $sum[$row['source']][$row['type']] = (float) $row['total'];
+            $sum[$row['source']][$row['type']] = XafAmount::parse($row['total'], 'platformWallet.sourceTotal');
             $count[$row['source']][$row['type']] = (int) $row['cnt'];
         }
-        $get = fn (string $s, string $t): float => $sum[$s][$t] ?? 0.0;
+        $get = fn (string $s, string $t): int => $sum[$s][$t] ?? 0;
 
         $commissions = $get(WalletTransaction::SOURCE_PLATFORM_FEE, WalletTransaction::TYPE_CREDIT);
         $noShow = $get(WalletTransaction::SOURCE_NO_SHOW_REVENUE, WalletTransaction::TYPE_CREDIT);
@@ -86,18 +87,18 @@ class AdminPlatformWalletController extends AbstractController
         $collectionFeesMemo = $get(WalletTransaction::SOURCE_MOMO_COLLECTION_FEE, WalletTransaction::TYPE_CREDIT);
 
         // --- Réconciliation : le ledger explique-t-il le solde disponible ? ---
-        $ledgerBalance = 0.0;
+        $ledgerBalance = 0;
         foreach (self::BALANCE_SOURCES as $s) {
             $ledgerBalance += $get($s, WalletTransaction::TYPE_CREDIT) - $get($s, WalletTransaction::TYPE_DEBIT);
         }
-        $available = (float) $wallet->getAvailableBalance();
-        $delta = round($available - $ledgerBalance, 2);
+        $available = $wallet->getAvailableBalance();
+        $delta = $available - $ledgerBalance;
 
         $now = new \DateTimeImmutable();
-        $monthRevenue = (float) $this->walletTransactionRepository->getPlatformEconomicRevenue(
+        $monthRevenue = XafAmount::parse($this->walletTransactionRepository->getPlatformEconomicRevenue(
             $now->modify('first day of this month 00:00:00'),
             $now->modify('last day of this month 23:59:59')
-        );
+        ), 'platformWallet.monthRevenue');
 
         // --- Ledger paginé + filtré ---
         $ledger = $this->walletTransactionRepository->findLedgerPage($wallet, $page, $perPage, $source, $type, $from, $to);
@@ -110,9 +111,9 @@ class AdminPlatformWalletController extends AbstractController
                 'type' => $tx->getType(),
                 'source' => $tx->getSource(),
                 'label' => $tx->getDescription() ?? $tx->getSource(),
-                'amount' => (float) $tx->getAmount(),
+                'amount' => $tx->getAmount(),
                 'affectsBalance' => in_array($tx->getSource(), self::BALANCE_SOURCES, true),
-                'balanceAfter' => (float) $tx->getBalanceAfter(),
+                'balanceAfter' => $tx->getBalanceAfter(),
                 'reservationId' => $tx->getReservation()?->getId(),
                 'date' => $tx->getCreatedAt()?->format(\DateTimeInterface::ATOM),
                 'adminId' => $tx->getAdmin()?->getId(),
@@ -127,11 +128,11 @@ class AdminPlatformWalletController extends AbstractController
                 'wallet' => [
                     'id' => $wallet->getId(),
                     'available' => $available,
-                    'reserved' => (float) $wallet->getReservedBalance(),
-                    'blocked' => (float) $wallet->getBlockedBalance(),
-                    'total' => (float) $wallet->getTotalBalance(),
-                    'totalEarned' => (float) $wallet->getTotalEarned(),
-                    'totalWithdrawn' => (float) $wallet->getTotalWithdrawn(),
+                    'reserved' => $wallet->getReservedBalance(),
+                    'blocked' => $wallet->getBlockedBalance(),
+                    'total' => $wallet->getTotalBalance(),
+                    'totalEarned' => $wallet->getTotalEarned(),
+                    'totalWithdrawn' => $wallet->getTotalWithdrawn(),
                     'currency' => 'XAF',
                     'updatedAt' => $wallet->getUpdatedAt()?->format(\DateTimeInterface::ATOM),
                 ],
@@ -139,19 +140,19 @@ class AdminPlatformWalletController extends AbstractController
                     'commissions' => $commissions,
                     'noShowRevenue' => $noShow,
                     'disbursementFees' => $disbursementFees,
-                    'netRevenue' => round($commissions + $noShow - $disbursementFees, 2),
+                    'netRevenue' => $commissions + $noShow - $disbursementFees,
                     'monthEconomicRevenue' => $monthRevenue,
                     'adminCredits' => $adminCredits,
                     'adminDebits' => $adminDebits,
                     'collectionFeesMemo' => $collectionFeesMemo,
                     'collectionFeesMemoCount' => $count[WalletTransaction::SOURCE_MOMO_COLLECTION_FEE][WalletTransaction::TYPE_CREDIT] ?? 0,
-                    'lateRefundsPending' => $this->refundRequestRepository->getPendingLateRefundsAmount(),
+                    'lateRefundsPending' => XafAmount::parse($this->refundRequestRepository->getPendingLateRefundsAmount(), 'platformWallet.lateRefunds'),
                 ],
                 'reconciliation' => [
-                    'ledgerBalance' => round($ledgerBalance, 2),
+                    'ledgerBalance' => $ledgerBalance,
                     'walletAvailable' => $available,
                     'delta' => $delta,
-                    'ok' => abs($delta) < 0.01,
+                    'ok' => $delta === 0,
                 ],
                 'sources' => WalletTransaction::getAvailableSources(),
                 'transactions' => $items,

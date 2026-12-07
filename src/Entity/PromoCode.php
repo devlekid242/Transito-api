@@ -42,11 +42,16 @@ class PromoCode
     #[Groups(['promo:read', 'promo:write'])]
     private ?string $discountType = 'percentage';
 
-    #[ORM\Column(name: 'discount_value', type: Types::DECIMAL, precision: 10, scale: 2)]
+    #[ORM\Column(name: 'discount_value_legacy', type: Types::DECIMAL, precision: 10, scale: 2)]
     #[Assert\NotBlank(message: "La valeur de la réduction est obligatoire.")]
     #[Assert\Positive(message: "La valeur doit être positive.")]
-    #[Groups(['promo:read', 'promo:write'])]
-    private ?string $discountValue = null;
+    private ?string $discountValueLegacy = null;
+
+    #[ORM\Column(name: 'discount_amount_xaf', type: Types::BIGINT, nullable: true)]
+    private ?int $discountAmountXaf = null;
+
+    #[ORM\Column(name: 'discount_percent_bps', type: Types::INTEGER, nullable: true)]
+    private ?int $discountPercentBps = null;
 
     #[ORM\Column(name: 'valid_from', type: Types::DATETIME_MUTABLE, nullable: true)]
     #[Groups(['promo:read', 'promo:write'])]
@@ -106,14 +111,38 @@ class PromoCode
 
     public function getDiscountValue(): ?string
     {
-        return $this->discountValue;
+        if ($this->discountType === 'fixed') {
+            return $this->discountAmountXaf === null ? null : (string) $this->discountAmountXaf;
+        }
+        if ($this->discountPercentBps === null) {
+            return null;
+        }
+
+        return intdiv($this->discountPercentBps, 100) . '.' . str_pad((string) ($this->discountPercentBps % 100), 2, '0', STR_PAD_LEFT);
     }
 
-    public function setDiscountValue(string $discountValue): static
+    public function setDiscountValue(string|int $discountValue): static
     {
-        $this->discountValue = $discountValue;
+        $this->discountValueLegacy = (string) $discountValue;
+        if ($this->discountType === 'fixed') {
+            $this->discountAmountXaf = \App\Service\XafAmount::parse($discountValue, 'promo.discountAmountXaf');
+            $this->discountPercentBps = null;
+        } else {
+            $value = trim((string) $discountValue);
+            if (!preg_match('/^(\d{1,3})(?:\.(\d{1,2}))?$/D', $value, $matches)) {
+                throw new \InvalidArgumentException('Le pourcentage de réduction doit avoir au plus deux décimales.');
+            }
+            $this->discountPercentBps = ((int) $matches[1] * 100) + (int) str_pad($matches[2] ?? '', 2, '0');
+            if ($this->discountPercentBps > 10000) {
+                throw new \InvalidArgumentException('Le pourcentage de réduction ne peut pas dépasser 100 %.');
+            }
+            $this->discountAmountXaf = null;
+        }
         return $this;
     }
+
+    public function getDiscountAmountXaf(): ?int { return $this->discountAmountXaf; }
+    public function getDiscountPercentBps(): ?int { return $this->discountPercentBps; }
 
     public function getValidFrom(): ?\DateTimeInterface
     {

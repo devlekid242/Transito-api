@@ -56,13 +56,13 @@ class PartnerAnalyticsController extends AbstractController
                 continue;
             }
             $amount = $tx->getAmount();
-            if ($amount === null || bccomp((string) (int) $amount, $amount, 2) !== 0) {
+            if ($amount === null || $amount < 0) {
                 throw new \LogicException('Le ledger contient un montant de billet absent ou non entier.');
             }
-            $ticketAmount += (int) $amount;
+            $ticketAmount += $amount;
             $day = $tx->getCreatedAt()?->format('Y-m-d');
             if ($day) {
-                $daily[$day] = ($daily[$day] ?? 0) + (int) $amount;
+                $daily[$day] = ($daily[$day] ?? 0) + $amount;
             }
         }
 
@@ -250,17 +250,12 @@ class PartnerAnalyticsController extends AbstractController
         return $this->em->getRepository(Agent::class)->findOneBy(['user' => $user])?->getAgentRole() === 'admin_agence';
     }
 
-    private function toXafInteger(?string $amount): int
+    private function toXafInteger(int|string|null $amount): int
     {
-        if ($amount === null || !preg_match('/^-?[0-9]+(?:\\.00)?$/', $amount)) {
-            throw new \LogicException('Un montant monétaire non entier XAF est présent dans le wallet.');
+        if ($amount === null) {
+            throw new \LogicException('Un montant monétaire XAF est absent du wallet.');
         }
 
-        $integer = (int) $amount;
-        if (bccomp((string) $integer, $amount, 2) !== 0) {
-            throw new \LogicException('Un montant monétaire non entier XAF est présent dans le wallet.');
-        }
-
-        return $integer;
+        return \App\Service\XafAmount::parse($amount, 'partner.analytics.amount');
     }
 }

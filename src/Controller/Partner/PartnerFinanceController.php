@@ -623,7 +623,7 @@ class PartnerFinanceController extends AbstractController
         $withdrawal->setAgency($agency);
         $withdrawal->setRequestedBy($user);
         $withdrawal->setIdempotencyKey($idempotencyKey !== '' ? $idempotencyKey : null);
-        $withdrawal->setAmount((string) $amount);
+        $withdrawal->setAmount($amount);
         // NB : $method était auparavant tronqué à son premier caractère ($method[0]) — corrigé ici.
         $withdrawal->setMethod($this->providerResolver->tryResolve((string) $method)?->value ?? (string) $method);
         $withdrawal->setNotes($notes);
@@ -736,18 +736,13 @@ class PartnerFinanceController extends AbstractController
         return $amount === false ? null : $amount;
     }
 
-    private function toXafInteger(?string $amount): int
+    private function toXafInteger(int|string|null $amount): int
     {
-        if ($amount === null || !preg_match('/^-?[0-9]+(?:\\.00)?$/', $amount)) {
-            throw new \LogicException('Un montant monétaire non entier XAF est présent dans le wallet.');
+        if ($amount === null) {
+            throw new \LogicException('Un montant monétaire XAF est absent.');
         }
 
-        $integer = (int) $amount;
-        if (bccomp((string) $integer, $amount, 2) !== 0) {
-            throw new \LogicException('Un montant monétaire non entier XAF est présent dans le wallet.');
-        }
-
-        return $integer;
+        return \App\Service\XafAmount::parse($amount, 'partner.finance.amount');
     }
 
     public function listWithdrawals(Request $request): JsonResponse

@@ -51,7 +51,7 @@ final class AgentOperationsController extends AbstractController
             ->getQuery()->getResult();
 
         $validated = $this->ticketRepository->countValidatedByAgent($agent, $todayStart, $tomorrow);
-        $pending = $this->ticketRepository->countPendingByTrip($trips[0] ?? new Trip());
+        $pending = $this->ticketRepository->countPendingByTrip($trips[0] ?? new Trip(), $todayStart, $tomorrow);
 
         return $this->json([
             'agent' => $this->agentPayload($agent),
@@ -239,7 +239,7 @@ final class AgentOperationsController extends AbstractController
             'seatsReserved' => $trip->getSeatsReserved(),
             'bus' => [
                 'id' => $trip->getBus()?->getId(),
-                'name' => method_exists($trip->getBus(), 'getName') ? $trip->getBus()?->getName() : null,
+                'name' => $trip->getBus()?->getRegistrationNumber(),
                 'registration' => method_exists($trip->getBus(), 'getRegistrationNumber') ? $trip->getBus()?->getRegistrationNumber() : null,
             ],
         ];

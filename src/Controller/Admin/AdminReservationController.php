@@ -9,6 +9,7 @@ use App\Entity\Agency;
 use App\Entity\PaymentLog;
 use App\Entity\RefundRequest;
 use App\Entity\Reservation;
+use App\Entity\ReservationPriceSnapshot;
 use App\Entity\Ticket;
 use App\Entity\Trip;
 use App\Entity\User;
@@ -25,7 +26,10 @@ use App\Service\MobileMoney\MobileMoneyException;
 use App\Service\MobileMoney\MobileMoneyGatewayFactory;
 use App\Service\MobileMoney\PaymentProviderResolver;
 use App\Service\PaymentSettlementService;
+use App\Service\PricingService;
+use App\Service\PricingSettingsService;
 use App\Service\WalletService;
+use App\Service\XafAmount;
 use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
@@ -59,6 +63,8 @@ class AdminReservationController extends AbstractController
         private PaymentProviderResolver $providerResolver,
         private PaymentSettlementService $paymentSettlementService,
         private AuditLoggerInterface $auditLogger,
+        private PricingService $pricingService,
+        private PricingSettingsService $pricingSettings,
     ) {}
 
     /**
@@ -217,7 +223,7 @@ class AdminReservationController extends AbstractController
                 'failed' => $failed,
                 'todayVolume' => (int) $todayCount,
                 'pendingPayments' => (int) $pendingPayments,
-                'totalRevenue' => (float) ($totalRevenue ?? 0),
+                'totalRevenue' => XafAmount::parse($totalRevenue ?? 0, 'adminReservation.totalRevenue'),
                 'newThisWeek' => (int) $newThisWeek,
             ],
             'timestamp' => (new \DateTime())->format(\DateTimeInterface::ATOM),
@@ -283,10 +289,15 @@ class AdminReservationController extends AbstractController
             return $this->json(['success' => false, 'message' => 'Trajet introuvable.'], 404);
         }
 
+        $seatCount = (int) ($data['seatCount'] ?? 1);
+        if ($seatCount < 1 || $seatCount > PricingService::MAX_PASSENGERS) {
+            return $this->json(['success' => false, 'message' => 'Le nombre de places doit être compris entre 1 et 10.'], 400);
+        }
+
         // Check seat availability
-        if (isset($data['seatCount']) && $data['seatCount'] > 0) {
+        if ($seatCount > 0) {
             $availableSeats = $this->getAvailableSeatsForTrip($trip);
-            if ($data['seatCount'] > $availableSeats) {
+            if ($seatCount > $availableSeats) {
                 return $this->json([
                     'success' => false,
                     'message' => sprintf('Seulement %d places disponibles pour ce trajet.', $availableSeats),
@@ -294,21 +305,65 @@ class AdminReservationController extends AbstractController
             }
         }
 
+        $ticketPrice = $trip->getPrice();
+        if ($ticketPrice === null) {
+            throw new \LogicException('Le prix XAF du trajet est absent.');
+        }
+        $serviceFeePerPassenger = $this->pricingSettings->getServiceFee();
+        $pricing = $this->pricingService->calculate(
+            $ticketPrice,
+            $seatCount,
+            $serviceFeePerPassenger,
+            $this->pricingSettings->getGatewayRateBps(),
+        );
+        if (isset($data['totalAmount'])) {
+            try {
+                $requestedTotal = XafAmount::parse($data['totalAmount'], 'reservation.totalAmount');
+            } catch (\InvalidArgumentException|\OverflowException $exception) {
+                return $this->json(['success' => false, 'message' => $exception->getMessage()], 400);
+            }
+            if ($requestedTotal !== $pricing->totalAmount) {
+                return $this->json(['success' => false, 'message' => 'Le total fourni ne correspond pas au tarif calculé côté serveur.'], 400);
+            }
+        }
+
         // Create reservation
         $reservation = new Reservation();
         $reservation->setUser($user);
         $reservation->setTrip($trip);
-        $reservation->setTotalAmount(number_format($data['totalAmount'], 2, '.', ''));
+        $reservation->setPaymentExpiresAt((new \DateTimeImmutable())->modify('+15 minutes'));
         $reservation->setPaymentPhone($user->getPhoneNumber() ?? $data['paymentPhone'] ?? '');
         $reservation->setPaymentMethod($this->normalizePaymentMethod($data['paymentMethod']));
         $reservation->setPaymentStatus('en_attente');
         $reservation->setTransactionReference($this->generateTransactionReference());
+        $reservation->setPricingSnapshot(
+            ticketAmount: $pricing->ticketAmount,
+            serviceFeeAmount: $pricing->serviceFeeAmount,
+            gatewayFeeAmount: $pricing->gatewayFeeAmount,
+            totalAmount: $pricing->totalAmount,
+            gatewayRateBps: $pricing->gatewayRateBps,
+        );
 
         $this->em->persist($reservation);
         $this->em->flush();
 
+        $priceSnapshot = new ReservationPriceSnapshot(
+            reservation: $reservation,
+            trip: $trip,
+            version: 1,
+            reason: 'admin_booking',
+            ticketAmount: $pricing->ticketAmount,
+            serviceFeeAmount: $pricing->serviceFeeAmount,
+            gatewayFeeAmount: $pricing->gatewayFeeAmount,
+            totalPaid: $pricing->totalAmount,
+            gatewayRateBps: $pricing->gatewayRateBps,
+            pricingVersion: PricingService::PRICING_VERSION,
+        );
+        $this->em->persist($priceSnapshot);
+        $reservation->assignPriceSnapshot($priceSnapshot);
+        $this->em->persist($reservation);
+
         // Create tickets if seat count specified
-        $seatCount = $data['seatCount'] ?? 1;
         $passengerName = $data['passengerName'] ?? $user->getFullName();
         $passengerPhone = $data['passengerPhone'] ?? $user->getPhoneNumber();
         $passengerCni = $data['passengerCni'] ?? '';
@@ -320,6 +375,8 @@ class AdminReservationController extends AbstractController
             $ticket->setPassengerPhone($passengerPhone);
             $ticket->setPassengerCni($passengerCni);
             $ticket->setSeatNumber($data['seatNumbers'][$i] ?? null);
+            $ticket->setTicketAmount($ticketPrice);
+            $ticket->setServiceFeeAmount($serviceFeePerPassenger);
             $ticket->setQrCodeToken($this->generateQrCodeToken($reservation->getId(), $i));
             $ticket->setStatus('en_attente');
 
@@ -334,7 +391,7 @@ class AdminReservationController extends AbstractController
             sprintf(
                 'Une réservation a été créée manuellement par un administrateur pour %s. Montant: %s FCFA. Trajet: %s → %s',
                 $user->getFullName(),
-                number_format((float)$reservation->getTotalAmount(), 2, ',', ' '),
+                number_format($reservation->getTotalAmountXaf() ?? 0, 0, ',', ' '),
                 $trip->getDepartureCity() ?? 'N/A',
                 $trip->getArrivalCity() ?? 'N/A'
             ),
@@ -569,13 +626,20 @@ class AdminReservationController extends AbstractController
             'observedAt' => $checkedAt->format(\DateTimeInterface::ATOM),
             'providerResponse' => $providerStatus->rawResponse,
         ], JSON_THROW_ON_ERROR);
+        $paymentAmount = $paymentLog->getAmount();
+        if ($paymentAmount === null) {
+            return $this->json([
+                'success' => false,
+                'message' => 'Le montant XAF du journal de paiement est absent.',
+            ], Response::HTTP_CONFLICT);
+        }
 
         try {
             $settlement = $this->paymentSettlementService->process(
                 $paymentLog,
                 $providerStatus->status,
                 $providerStatus->providerReference,
-                (string) $paymentLog->getAmount(),
+                $paymentAmount,
                 $this->reportedPaidAt($providerStatus) ?? $checkedAt,
                 $rawResponse,
             );
@@ -943,7 +1007,7 @@ class AdminReservationController extends AbstractController
                 'id' => $agency->getId(),
                 'name' => $agency->getName(),
             ] : null,
-            'totalAmount' => (float) ($reservation->getTotalAmount() ?? 0),
+            'totalAmount' => $reservation->getTotalAmountXaf(),
             'seats' => $reservation->getTickets()->count(),
             // Points d'embarquement / débarquement choisis par le client à la
             // réservation (Reservation::boardingPoint / deboardingPoint).
@@ -1028,7 +1092,7 @@ class AdminReservationController extends AbstractController
                 'phone' => $agency->getPhone(),
                 'email' => $agency->getEmail(),
             ] : null,
-            'totalAmount' => (float) ($reservation->getTotalAmount() ?? 0),
+            'totalAmount' => $reservation->getTotalAmountXaf(),
             'paymentPhone' => $reservation->getPaymentPhone(),
             // Points d'embarquement / débarquement choisis par le client à la
             // réservation (Reservation::boardingPoint / deboardingPoint).
@@ -1091,7 +1155,7 @@ class AdminReservationController extends AbstractController
             'id' => $paymentLog->getId(),
             'label' => 'Paiement #' . $paymentLog->getId() . ' - ' . $paymentLog->getAmount() . ' FCFA',
             'sublabel' => $paymentLog->getOperator() . ' · ' . $paymentLog->getReference() . ' · ' . $paymentLog->getCreatedAt()?->format('Y-m-d H:i'),
-            'amount' => (float) $paymentLog->getAmount(),
+            'amount' => $paymentLog->getAmount(),
             'operator' => $paymentLog->getOperator(),
             'reference' => $paymentLog->getReference(),
             'createdAt' => $paymentLog->getCreatedAt()?->format(\DateTimeInterface::ATOM),
@@ -1107,7 +1171,7 @@ class AdminReservationController extends AbstractController
             'id' => $paymentLog->getId(),
             'operator' => $paymentLog->getOperator(),
             'reference' => $paymentLog->getReference(),
-            'amount' => (float) $paymentLog->getAmount(),
+            'amount' => $paymentLog->getAmount(),
             'status' => $this->normalizeTransactionStatus($paymentLog->getStatus()),
             'createdAt' => $paymentLog->getCreatedAt()?->format(\DateTimeInterface::ATOM),
         ];
@@ -1373,7 +1437,7 @@ class AdminReservationController extends AbstractController
                 'licensePlate' => $bus->getRegistrationNumber(),
                 'capacity' => $bus->getCapacity(),
             ] : null,
-            'price' => $trip->getPrice() ? (float) $trip->getPrice() : null,
+            'price' => $trip->getPrice(),
         ];
     }
 }

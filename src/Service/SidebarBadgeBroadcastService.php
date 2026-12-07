@@ -26,7 +26,7 @@ class SidebarBadgeBroadcastService
      * @param string $type Type de l'alerte (withdrawal, refund, agency, reservation, support, user, trip, application, finance, admin)
      * @param string $label Libellé court de l'alerte
      * @param string|null $description Description détaillée
-     * @param float|null $amount Montant associé (si applicable)
+     * @param int|null $amount Montant associé en XAF (si applicable)
      * @param int $count Nombre d'actions (par défaut 1)
      * @param string $severity Gravité : 'danger', 'warning', ou 'info'
      */
@@ -35,7 +35,7 @@ class SidebarBadgeBroadcastService
         string $type,
         string $label,
         ?string $description = null,
-        ?float $amount = null,
+        ?int $amount = null,
         int $count = 1,
         string $severity = 'info'
     ): void {

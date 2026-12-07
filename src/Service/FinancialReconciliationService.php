@@ -43,7 +43,7 @@ final class FinancialReconciliationService
             $available = $wallet->getAvailableBalance();
             $blocked = $wallet->getBlockedBalance();
             $reserved = $wallet->getReservedBalance();
-            $total = bcadd(bcadd($available, $blocked, 2), $reserved, 2);
+            $total = XafAmount::add(XafAmount::add($available, $blocked), $reserved);
             $issues = [];
 
             // Contrôle de continuité : pour chaque source connue, le delta entre
@@ -77,12 +77,12 @@ final class FinancialReconciliationService
                 if ($previous !== null && $row->getAmount() !== null) {
                     $amount = $row->getAmount();
                     $actual = [
-                        'available' => bcsub($current['available'], $previous['available'], 2),
-                        'blocked' => bcsub($current['blocked'], $previous['blocked'], 2),
-                        'reserved' => bcsub($current['reserved'], $previous['reserved'], 2),
+                        'available' => XafAmount::subtract($current['available'], $previous['available']),
+                        'blocked' => XafAmount::subtract($current['blocked'], $previous['blocked']),
+                        'reserved' => XafAmount::subtract($current['reserved'], $previous['reserved']),
                     ];
                     $expected = null;
-                    $zero = '0.00';
+                    $zero = 0;
                     switch ($row->getSource()) {
                         case WalletTransaction::SOURCE_RESERVATION_PAYMENT:
                         case WalletTransaction::SOURCE_TICKET_NO_SHOW:
@@ -132,7 +132,7 @@ final class FinancialReconciliationService
                                     );
                                     $expected = null;
                                 } else {
-                                    $expected['blocked'] = bcsub('0.00', $amount, 2);
+                                    $expected['blocked'] = XafAmount::subtract(0, $amount);
                                     $expected['available'] = $amount;
                                 }
                                 break;
@@ -144,14 +144,14 @@ final class FinancialReconciliationService
                                     );
                                     $expected = null;
                                 } else {
-                                    $expected['blocked'] = bcsub('0.00', $amount, 2);
+                                    $expected['blocked'] = XafAmount::subtract(0, $amount);
                                 }
                                 break;
                             case WalletTransaction::SOURCE_REFUND:
                                 // Le remboursement peut débiter blocked ou available.
                                 $expected = null;
-                                $sum = bcadd(bcadd($actual['available'], $actual['blocked'], 2), $actual['reserved'], 2);
-                                if (bccomp($sum, bcsub('0.00', $amount, 2), 2) !== 0) {
+                                $sum = XafAmount::add(XafAmount::add($actual['available'], $actual['blocked']), $actual['reserved']);
+                                if ($sum !== XafAmount::subtract(0, $amount)) {
                                     $issues[] = sprintf('Transaction #%d : delta global incompatible avec un remboursement de %s.', $row->getId(), $amount);
                                 }
                                 break;
@@ -163,7 +163,7 @@ final class FinancialReconciliationService
                                     );
                                     $expected = null;
                                 } else {
-                                    $expected['available'] = bcsub('0.00', $amount, 2);
+                                    $expected['available'] = XafAmount::subtract(0, $amount);
                                     $expected['reserved'] = $amount;
                                 }
                                 break;
@@ -175,7 +175,7 @@ final class FinancialReconciliationService
                                     );
                                     $expected = null;
                                 } else {
-                                    $expected['reserved'] = bcsub('0.00', $amount, 2);
+                                    $expected['reserved'] = XafAmount::subtract(0, $amount);
                                 }
                                 break;
                             case WalletTransaction::SOURCE_WITHDRAWAL_RELEASED:
@@ -187,11 +187,11 @@ final class FinancialReconciliationService
                                     $expected = null;
                                 } else {
                                     $expected['available'] = $amount;
-                                    $expected['reserved'] = bcsub('0.00', $amount, 2);
+                                    $expected['reserved'] = XafAmount::subtract(0, $amount);
                                 }
                                 break;
                             case WalletTransaction::SOURCE_ADMIN_DEBIT:
-                                $expected['available'] = bcsub('0.00', $amount, 2);
+                                $expected['available'] = XafAmount::subtract(0, $amount);
                                 break;
                             case WalletTransaction::SOURCE_ADJUSTMENT:
                                 if ($row->getAdmin() === null || trim((string) $row->getAdminReason()) === '') {
@@ -200,7 +200,7 @@ final class FinancialReconciliationService
                                 } else {
                                     $expected['available'] = $row->getType() === WalletTransaction::TYPE_CREDIT
                                         ? $amount
-                                        : bcsub('0.00', $amount, 2);
+                                        : XafAmount::subtract(0, $amount);
                                 }
                                 break;
                             case WalletTransaction::SOURCE_RESCHEDULE_ADJUSTMENT:
@@ -218,7 +218,7 @@ final class FinancialReconciliationService
                                 } elseif ($row->getType() === WalletTransaction::TYPE_CREDIT) {
                                     $expected['blocked'] = $amount;
                                 } elseif ($row->getType() === WalletTransaction::TYPE_DEBIT) {
-                                    $expected['blocked'] = bcsub('0.00', $amount, 2);
+                                    $expected['blocked'] = XafAmount::subtract(0, $amount);
                                 } else {
                                     $issues[] = sprintf(
                                         'Transaction #%d (RESCHEDULE_ADJUSTMENT) : type financier invalide %s.',
@@ -235,7 +235,7 @@ final class FinancialReconciliationService
 
                         if ($expected !== null) {
                             foreach ($expected as $bucket => $delta) {
-                                if (bccomp($actual[$bucket], $delta, 2) !== 0) {
+                                if ($actual[$bucket] !== $delta) {
                                     $issues[] = sprintf(
                                         'Transaction #%d (%s) : delta %s attendu %s, constaté %s.',
                                         $row->getId(), $row->getSource(), $bucket, $delta, $actual[$bucket]
@@ -248,7 +248,7 @@ final class FinancialReconciliationService
                 // Chaque mouvement financier non nul doit être explicable par une
                 // opération métier identifiable. Les relations reservation/withdrawal
                 // et la justification admin constituent la provenance minimale.
-                if ($row->getAmount() !== null && bccomp($row->getAmount(), '0.00', 2) !== 0) {
+                if ($row->getAmount() !== null && $row->getAmount() !== 0) {
                     $hasBusinessReference = $row->getReservation() !== null
                         || $row->getWithdrawalRequest() !== null
                         || ($row->getAdmin() !== null && trim((string) $row->getAdminReason()) !== '');
@@ -296,7 +296,7 @@ final class FinancialReconciliationService
                 'totalEarned' => $wallet->getTotalEarned(),
                 'totalWithdrawn' => $wallet->getTotalWithdrawn(),
             ] as $field => $value) {
-                if (bccomp($value, '0.00', 2) < 0) {
+                if ($value < 0) {
                     $issues[] = sprintf('%s est négatif (%s).', $field, $value);
                 }
             }
@@ -313,11 +313,11 @@ final class FinancialReconciliationService
             ];
 
             if ($snapshotComplete) {
-                $deltas['available'] = bcsub($available, $latest->getAvailableAfter(), 2);
-                $deltas['blocked'] = bcsub($blocked, $latest->getBlockedAfter(), 2);
-                $deltas['reserved'] = bcsub($reserved, $latest->getReservedAfter(), 2);
+                $deltas['available'] = XafAmount::subtract($available, $latest->getAvailableAfter());
+                $deltas['blocked'] = XafAmount::subtract($blocked, $latest->getBlockedAfter());
+                $deltas['reserved'] = XafAmount::subtract($reserved, $latest->getReservedAfter());
                 foreach ($deltas as $bucket => $delta) {
-                    if (bccomp($delta, '0.00', 2) !== 0) {
+                    if ($delta !== 0) {
                         $issues[] = sprintf(
                             'Écart %s entre le wallet et le dernier snapshot ledger: %s FCFA.',
                             $bucket, $delta
@@ -326,8 +326,8 @@ final class FinancialReconciliationService
                 }
             } elseif ($latest) {
                 // Compatibilité avec les écritures historiques.
-                $delta = bcsub($available, $latest->getBalanceAfter() ?? '0.00', 2);
-                if (bccomp($delta, '0.00', 2) !== 0) {
+                $delta = XafAmount::subtract($available, $latest->getBalanceAfter() ?? 0);
+                if ($delta !== 0) {
                     $issues[] = sprintf(
                         'Solde disponible différent du dernier snapshot legacy ledger (%s FCFA).',
                         $delta
@@ -337,22 +337,22 @@ final class FinancialReconciliationService
 
             // Contrôle des cumuls historiques : ils doivent être explicables
             // par le ledger et ne jamais dépasser les mouvements correspondants.
-            $earnedFromLedger = '0.00';
-            $withdrawnFromLedger = '0.00';
+            $earnedFromLedger = 0;
+            $withdrawnFromLedger = 0;
             foreach ($snapshotRows as $row) {
-                $amount = $row->getAmount() ?? '0.00';
+                $amount = $row->getAmount() ?? 0;
                 if ($row->getSource() === WalletTransaction::SOURCE_TICKET_BOARDED) {
-                    $earnedFromLedger = bcadd($earnedFromLedger, $amount, 2);
+                    $earnedFromLedger = XafAmount::add($earnedFromLedger, $amount);
                 }
                 if ($row->getSource() === WalletTransaction::SOURCE_WITHDRAWAL_COMPLETED) {
-                    $withdrawnFromLedger = bcadd($withdrawnFromLedger, $amount, 2);
+                    $withdrawnFromLedger = XafAmount::add($withdrawnFromLedger, $amount);
                 }
                 if ($row->getSource() === WalletTransaction::SOURCE_ADMIN_CREDIT) {
-                    $earnedFromLedger = bcadd($earnedFromLedger, $amount, 2);
+                    $earnedFromLedger = XafAmount::add($earnedFromLedger, $amount);
                 }
             }
 
-            if (bccomp($wallet->getTotalWithdrawn(), $withdrawnFromLedger, 2) !== 0) {
+            if ($wallet->getTotalWithdrawn() !== $withdrawnFromLedger) {
                 $issues[] = sprintf(
                     'totalWithdrawn (%s) différent du cumul des retraits terminés du ledger (%s).',
                     $wallet->getTotalWithdrawn(), $withdrawnFromLedger
@@ -363,7 +363,7 @@ final class FinancialReconciliationService
             // au minimum expliquer les embarquements enregistrés. Il ne doit pas
             // être inférieur à ce cumul.
             if ($wallet->getType() === Wallet::TYPE_AGENCY &&
-                bccomp($wallet->getTotalEarned(), $earnedFromLedger, 2) < 0) {
+                $wallet->getTotalEarned() < $earnedFromLedger) {
                 $issues[] = sprintf(
                     'totalEarned (%s) inférieur au cumul des revenus enregistrés dans le ledger (%s).',
                     $wallet->getTotalEarned(), $earnedFromLedger
@@ -394,11 +394,11 @@ final class FinancialReconciliationService
                     $issues[] = sprintf('Paiement #%d / réservation #%d : snapshot de prix initial absent.', $payment->getId(), $reservation->getId());
                     continue;
                 }
-                $paymentAmount = $payment->getAmount() ?? '0.00';
-                $expectedTotal = $initialSnapshot->getTotalPaid() . '.00';
-                $expectedNet = $initialSnapshot->getTicketAmount() . '.00';
-                $expectedServiceFee = $initialSnapshot->getServiceFeeAmount() . '.00';
-                if (bccomp($paymentAmount, $expectedTotal, 2) !== 0) {
+                $paymentAmount = $payment->getAmount() ?? 0;
+                $expectedTotal = $initialSnapshot->getTotalPaid();
+                $expectedNet = $initialSnapshot->getTicketAmount();
+                $expectedServiceFee = $initialSnapshot->getServiceFeeAmount();
+                if ($paymentAmount !== $expectedTotal) {
                     $issues[] = sprintf('Paiement #%d : montant %s différent du snapshot initial %s.', $payment->getId(), $paymentAmount, $expectedTotal);
                     continue;
                 }
@@ -419,7 +419,7 @@ final class FinancialReconciliationService
                         $issues[] = sprintf('Paiement #%d / réservation #%d : double crédit agence détecté.', $payment->getId(), $reservation->getId());
                     } elseif (count($agencyRowsForWallet) === 0 && $reservation->getTrip()?->getAgency()?->getId() === $wallet->getAgency()?->getId()) {
                         $issues[] = sprintf('Paiement #%d / réservation #%d : crédit agence net absent.', $payment->getId(), $reservation->getId());
-                    } elseif (count($agencyRowsForWallet) === 1 && bccomp($agencyRowsForWallet[0]->getAmount() ?? '0.00', $expectedNet, 2) !== 0) {
+                    } elseif (count($agencyRowsForWallet) === 1 && $agencyRowsForWallet[0]->getAmount() !== $expectedNet) {
                         $issues[] = sprintf('Paiement #%d / réservation #%d : crédit agence %s, attendu %s.', $payment->getId(), $reservation->getId(), $agencyRowsForWallet[0]->getAmount(), $expectedNet);
                     }
                 }
@@ -431,7 +431,7 @@ final class FinancialReconciliationService
                         $issues[] = sprintf('Paiement #%d / réservation #%d : double commission plateforme détectée.', $payment->getId(), $reservation->getId());
                     } elseif (count($feeRowsForWallet) === 0) {
                         $issues[] = sprintf('Paiement #%d / réservation #%d : commission plateforme absente.', $payment->getId(), $reservation->getId());
-                    } elseif (bccomp($feeRowsForWallet[0]->getAmount() ?? '0.00', $expectedServiceFee, 2) !== 0) {
+                    } elseif ($feeRowsForWallet[0]->getAmount() !== $expectedServiceFee) {
                         $issues[] = sprintf('Paiement #%d / réservation #%d : frais de service %s, attendu %s.', $payment->getId(), $reservation->getId(), $feeRowsForWallet[0]->getAmount(), $expectedServiceFee);
                     }
                 }

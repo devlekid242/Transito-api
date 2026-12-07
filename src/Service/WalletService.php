@@ -23,7 +23,7 @@ use Doctrine\DBAL\LockMode;
  *
  * RÈGLE D'OR : Le solde d'un Wallet ne doit JAMAIS être modifié directement dans
  * un contrôleur. Toute mutation passe EXCLUSIVEMENT par ce service qui garantit :
- *  1) L'utilisation de BCMath pour une précision au centime près sans erreur de flottant.
+ *  1) L'utilisation exclusive d'entiers XAF.
  *  2) La saisie immuable dans le Ledger (WalletTransaction).
  *  3) L'étanchéité du Solde Bloqué (crédité au paiement) et son déblocage vers le Solde
  *     Disponible lors de la validation à l'embarquement du billet.
@@ -38,14 +38,14 @@ class WalletService
     /**
      * Frais momo d'ENCAISSEMENT figé sur cette réservation (voir
      * Reservation::getMomoFeeAmount() pour pourquoi c'est figé et non
-     * recalculé). Retourne '0.00' pour les réservations créées avant
+     * recalculé). Retourne 0 pour les réservations créées avant
      * l'ajout de ce champ (jamais null).
      */
-    public function getMomoFeeAmount(Reservation $reservation): string
+    public function getMomoFeeAmount(Reservation $reservation): int
     {
         return $reservation->getMomoFeeAmount() !== null
-            ? $this->money($reservation->getMomoFeeAmount())
-            : '0.00';
+            ? $reservation->getMomoFeeAmount()
+            : 0;
     }
 
     /**
@@ -59,10 +59,10 @@ class WalletService
      * RefundRequest::getNetAmount(), qui ne connaît pas le frais plateforme
      * réellement configuré (voir docblock de cette méthode).
      */
-    public function computeReservationNetAmount(Reservation $reservation): string
+    public function computeReservationNetAmount(Reservation $reservation): int
     {
         $reservation->assertPricingSnapshotInvariant();
-        return $this->money((string) $reservation->getTicketAmount());
+        return $reservation->getTicketAmount();
     }
 
     public function hasConfirmedReservationPayment(Reservation $reservation): bool
@@ -80,9 +80,7 @@ class WalletService
         foreach ($paymentLogs as $paymentLog) {
             if (
                 $paymentLog->getAmount() !== null
-                && preg_match('/^\d+(?:\.\d{1,2})?$/', $paymentLog->getAmount())
-                && preg_match('/^\d+(?:\.\d{1,2})?$/', $totalAmount)
-                && bccomp($paymentLog->getAmount(), $totalAmount, 2) === 0
+                && $paymentLog->getAmount() === $totalAmount
             ) {
                 return true;
             }
@@ -122,18 +120,6 @@ class WalletService
         if ($ticketTotal !== $reservation->getTicketAmount() || $serviceFeeTotal !== $reservation->getServiceFeeAmount()) {
             throw new \RuntimeException('Les snapshots des billets ne correspondent pas au snapshot de la réservation.');
         }
-    }
-
-    /** Normalise un montant décimal sans utiliser de float pour les calculs financiers. */
-    private function money(mixed $value): string
-    {
-        $value = trim((string) $value);
-        if ($value === '' || !preg_match('/^\d+(?:\.\d{1,2})?$/', $value)) {
-            throw new \InvalidArgumentException('Montant financier invalide.');
-        }
-        [$whole, $fraction] = array_pad(explode('.', $value, 2), 2, '');
-        $fraction = substr(str_pad($fraction, 2, '0'), 0, 2);
-        return ltrim($whole, '0') === '' ? '0.' . $fraction : ltrim($whole, '0') . '.' . $fraction;
     }
 
     /**
@@ -212,12 +198,12 @@ class WalletService
         $wallet = $this->getOrCreateWallet($agency);
         $wallet = $this->em->getRepository(Wallet::class)->find($wallet->getId(), LockMode::PESSIMISTIC_WRITE) ?? $wallet;
 
-        $platformFee = $this->money((string) $reservation->getServiceFeeAmount());
-        $gatewayFee = $this->money((string) $reservation->getGatewayFeeAmount());
-        $netAmount = $this->money((string) $reservation->getTicketAmount());
+        $platformFee = $reservation->getServiceFeeAmount();
+        $gatewayFee = $reservation->getGatewayFeeAmount();
+        $netAmount = $reservation->getTicketAmount();
 
         // 1) Crédit au Solde Bloqué de l'agence (fonds indisponibles en attente d'embarquement)
-        $newBlocked = bcadd($wallet->getBlockedBalance(), $netAmount, 2);
+        $newBlocked = XafAmount::add($wallet->getBlockedBalance(), $netAmount);
         $wallet->setBlockedBalance($newBlocked);
         $wallet->touch();
 
@@ -237,7 +223,7 @@ class WalletService
         // 2) Commission plateforme créditée immédiatement dans le portefeuille de la plateforme
         $platformWallet = $this->getOrCreatePlatformWallet();
         $platformWallet = $this->em->getRepository(Wallet::class)->find($platformWallet->getId(), LockMode::PESSIMISTIC_WRITE) ?? $platformWallet;
-        $platformBalanceAfter = bcadd($platformWallet->getAvailableBalance(), $platformFee, 2);
+        $platformBalanceAfter = XafAmount::add($platformWallet->getAvailableBalance(), $platformFee);
         $platformWallet->setAvailableBalance($platformBalanceAfter);
         $platformWallet->touch();
 
@@ -268,10 +254,9 @@ class WalletService
      *
      * /!\ Nécessite WalletTransaction::SOURCE_MOMO_COLLECTION_FEE (voir notes de migration).
      */
-    public function recordMomoCollectionFee(Reservation $reservation, string $operatorId, string $feeAmount): ?WalletTransaction
+    public function recordMomoCollectionFee(Reservation $reservation, string $operatorId, int $feeAmount): ?WalletTransaction
     {
-        $feeAmount = $this->money($feeAmount);
-        if (bccomp($feeAmount, '0.00', 2) <= 0) {
+        if ($feeAmount <= 0) {
             return null;
         }
 
@@ -304,11 +289,10 @@ class WalletService
 
     public function recordGatewayCollectionFee(
         Reservation $reservation,
-        string $feeAmount,
+        int $feeAmount,
         ?ReservationPriceSnapshot $snapshot = null,
     ): WalletTransaction
     {
-        $feeAmount = $this->money($feeAmount);
         $snapshot ??= $reservation->getCurrentPriceSnapshot();
         if (!$snapshot || $snapshot->getReservation() !== $reservation) {
             throw new \RuntimeException('Le snapshot de prix est requis pour tracer les frais de collecte.');
@@ -348,17 +332,16 @@ class WalletService
      *
      * /!\ Nécessite WalletTransaction::SOURCE_MOMO_DISBURSEMENT_FEE (voir notes de migration).
      */
-    public function recordMomoDisbursementFee(string $operatorId, string $feeAmount, string $description): ?WalletTransaction
+    public function recordMomoDisbursementFee(string $operatorId, int $feeAmount, string $description): ?WalletTransaction
     {
-        $feeAmount = $this->money($feeAmount);
-        if (bccomp($feeAmount, '0.00', 2) <= 0) {
+        if ($feeAmount <= 0) {
             return null;
         }
 
         $platformWallet = $this->getOrCreatePlatformWallet();
         $platformWallet = $this->em->getRepository(Wallet::class)->find($platformWallet->getId(), LockMode::PESSIMISTIC_WRITE) ?? $platformWallet;
 
-        $newAvailable = bcsub($platformWallet->getAvailableBalance(), $feeAmount, 2);
+        $newAvailable = XafAmount::subtract($platformWallet->getAvailableBalance(), $feeAmount);
         $platformWallet->setAvailableBalance($newAvailable);
         $platformWallet->touch();
 
@@ -420,7 +403,7 @@ class WalletService
         }
 
         $creditAmount = $reservationCredit->getAmount();
-        if ($creditAmount === null || !preg_match('/^\d+(?:\.\d{1,2})?$/', $creditAmount) || bccomp($creditAmount, '0.00', 2) <= 0) {
+        if ($creditAmount === null || $creditAmount <= 0) {
             throw new \RuntimeException('Le montant crédité pour cette réservation est invalide.');
         }
 
@@ -442,30 +425,29 @@ class WalletService
         if ($ticketSettlement === null) {
             throw new \RuntimeException('Le snapshot de montant du billet est absent.');
         }
-        $ticketNetAmount = $this->money((string) $ticketSettlement);
+        $ticketNetAmount = $ticketSettlement;
 
         $reservationTransactions = $this->em->getRepository(WalletTransaction::class)->findBy([
             'reservation' => $reservation,
             'wallet' => $wallet,
         ]);
-        $reservationBlocked = '0.00';
+        $reservationBlocked = 0;
         foreach ($reservationTransactions as $transaction) {
             $amount = $transaction->getAmount();
-            if ($amount === null || !preg_match('/^\d+(?:\.\d{1,2})?$/', $amount)) {
+            if ($amount === null) {
                 continue;
             }
 
-            $amount = $this->money($amount);
             if (
                 $transaction->getSource() === WalletTransaction::SOURCE_RESERVATION_PAYMENT
                 && $transaction->getType() === WalletTransaction::TYPE_CREDIT
             ) {
-                $reservationBlocked = bcadd($reservationBlocked, $amount, 2);
+                $reservationBlocked = XafAmount::add($reservationBlocked, $amount);
             } elseif (
                 $transaction->getSource() === WalletTransaction::SOURCE_RESCHEDULE_ADJUSTMENT
                 && $transaction->getType() === WalletTransaction::TYPE_CREDIT
             ) {
-                $reservationBlocked = bcadd($reservationBlocked, $amount, 2);
+                $reservationBlocked = XafAmount::add($reservationBlocked, $amount);
             } elseif (
                 in_array($transaction->getSource(), [
                     WalletTransaction::SOURCE_TICKET_BOARDED,
@@ -475,11 +457,11 @@ class WalletService
                 ], true)
                 && $transaction->getType() === WalletTransaction::TYPE_DEBIT
             ) {
-                $reservationBlocked = bcsub($reservationBlocked, $amount, 2);
+                $reservationBlocked = XafAmount::subtract($reservationBlocked, $amount);
             }
         }
 
-        if (bccomp($reservationBlocked, $ticketNetAmount, 2) < 0) {
+        if ($reservationBlocked < $ticketNetAmount) {
             throw new \RuntimeException(sprintf(
                 'Fonds bloqués insuffisants pour la réservation #%d : %s FCFA restants, %s FCFA requis pour ce billet.',
                 $reservation->getId(),
@@ -493,7 +475,7 @@ class WalletService
         // Le billet ne peut être embarqué que si ses fonds sont encore
         // intégralement bloqués. On ne masque jamais une incohérence en
         // ramenant artificiellement le solde à zéro.
-        if (bccomp($currentBlocked, $ticketNetAmount, 2) < 0) {
+        if ($currentBlocked < $ticketNetAmount) {
             throw new \RuntimeException(sprintf(
                 'Solde bloqué insuffisant pour le billet #%d : %s FCFA disponibles, %s FCFA requis.',
                 $ticket->getId(),
@@ -501,17 +483,17 @@ class WalletService
                 $ticketNetAmount,
             ));
         }
-        $newBlocked = bcsub($currentBlocked, $ticketNetAmount, 2);
+        $newBlocked = XafAmount::subtract($currentBlocked, $ticketNetAmount);
         $wallet->setBlockedBalance($newBlocked);
 
         // 2. Crédit du Solde Disponible
         $currentAvailable = $wallet->getAvailableBalance();
-        $newAvailable = bcadd($currentAvailable, $ticketNetAmount, 2);
+        $newAvailable = XafAmount::add($currentAvailable, $ticketNetAmount);
         $wallet->setAvailableBalance($newAvailable);
 
         // 3. Incrémentation de totalEarned
         $currentEarned = $wallet->getTotalEarned();
-        $newEarned = bcadd($currentEarned, $ticketNetAmount, 2);
+        $newEarned = XafAmount::add($currentEarned, $ticketNetAmount);
         $wallet->setTotalEarned($newEarned);
 
         $wallet->touch();
@@ -546,7 +528,7 @@ class WalletService
      * du Solde Bloqué (blockedBalance).
      * Les frais de plateforme conservés par Transito ne sont JAMAIS remboursés du wallet agence.
      */
-    public function debitForRefund(Reservation $reservation, ?string $reason = null, bool $allowNegative = false): ?WalletTransaction
+    public function debitForRefund(Reservation $reservation, ?string $reason = null): ?WalletTransaction
     {
         $trip = $reservation->getTrip();
         $agency = $trip?->getAgency();
@@ -579,8 +561,8 @@ class WalletService
         if ($snapshotAmount === null) {
             throw new \RuntimeException('Le snapshot du montant billet de la réservation est absent.');
         }
-        $netAmount = $this->money((string) $snapshotAmount);
-        if ($creditTx->getAmount() === null || bccomp($this->money($creditTx->getAmount()), $netAmount, 2) !== 0) {
+        $netAmount = $snapshotAmount;
+        if ($creditTx->getAmount() === null || $creditTx->getAmount() !== $netAmount) {
             throw new \RuntimeException('Le crédit agence ne correspond pas au snapshot ticket_amount.');
         }
 
@@ -588,23 +570,18 @@ class WalletService
         $available = $wallet->getAvailableBalance();
 
         // Si la réservation était encore en Solde Bloqué (non encore embarquée)
-        if (bccomp($blocked, $netAmount, 2) >= 0) {
-            $newBlocked = bcsub($blocked, $netAmount, 2);
+        if ($blocked >= $netAmount) {
+            $newBlocked = XafAmount::subtract($blocked, $netAmount);
             $wallet->setBlockedBalance($newBlocked);
             $balanceAfter = $wallet->getAvailableBalance();
         } else {
             // Si les fonds avaient déjà été débloqués ou solde insuffisant
-            $remainingToDebit = bcsub($netAmount, $blocked, 2);
-            $wallet->setBlockedBalance('0.00');
-
-            if ($allowNegative) {
-                $newAvailable = bcsub($available, $remainingToDebit, 2);
-            } else {
-                if (bccomp($available, $remainingToDebit, 2) === -1) {
-                    throw new \RuntimeException('Solde agence insuffisant pour effectuer ce remboursement.');
-                }
-                $newAvailable = bcsub($available, $remainingToDebit, 2);
+            $remainingToDebit = XafAmount::subtract($netAmount, $blocked);
+            if ($available < $remainingToDebit) {
+                throw new \RuntimeException('Solde agence insuffisant pour effectuer ce remboursement.');
             }
+            $wallet->setBlockedBalance(0);
+            $newAvailable = XafAmount::subtract($available, $remainingToDebit);
             $wallet->setAvailableBalance($newAvailable);
             $balanceAfter = $newAvailable;
         }
@@ -654,17 +631,18 @@ class WalletService
 
         $wallet = $this->getOrCreateWallet($agency);
         $wallet = $this->em->getRepository(Wallet::class)->find($wallet->getId(), LockMode::PESSIMISTIC_WRITE) ?? $wallet;
-        $absoluteDelta = $ticketAmountDelta > 0 ? $ticketAmountDelta : -$ticketAmountDelta;
-        $ledgerAmount = $this->money((string) $absoluteDelta);
+        $ledgerAmount = $ticketAmountDelta > 0
+            ? $ticketAmountDelta
+            : XafAmount::subtract(0, $ticketAmountDelta);
 
         if ($ticketAmountDelta > 0) {
-            $wallet->setBlockedBalance(bcadd($wallet->getBlockedBalance(), $ledgerAmount, 2));
+            $wallet->setBlockedBalance(XafAmount::add($wallet->getBlockedBalance(), $ledgerAmount));
             $type = WalletTransaction::TYPE_CREDIT;
         } else {
-            if (bccomp($wallet->getBlockedBalance(), $ledgerAmount, 2) < 0) {
+            if ($wallet->getBlockedBalance() < $ledgerAmount) {
                 throw new \RuntimeException('Solde bloqué insuffisant pour le remboursement de la différence de report.');
             }
-            $wallet->setBlockedBalance(bcsub($wallet->getBlockedBalance(), $ledgerAmount, 2));
+            $wallet->setBlockedBalance(XafAmount::subtract($wallet->getBlockedBalance(), $ledgerAmount));
             $type = WalletTransaction::TYPE_DEBIT;
         }
 
@@ -730,18 +708,18 @@ class WalletService
         if ($ticketAmount === null) {
             throw new \RuntimeException('Le snapshot du montant billet est absent.');
         }
-        $ticketNetAmount = $this->money((string) $ticketAmount);
+        $ticketNetAmount = $ticketAmount;
 
         $wallet = $this->getOrCreateWallet($agency);
         $wallet = $this->em->getRepository(Wallet::class)->find($wallet->getId(), LockMode::PESSIMISTIC_WRITE) ?? $wallet;
-        if (bccomp($wallet->getBlockedBalance(), $ticketNetAmount, 2) < 0) {
+        if ($wallet->getBlockedBalance() < $ticketNetAmount) {
             throw new \RuntimeException(sprintf(
                 'Incohérence financière : solde bloqué insuffisant pour le no-show du billet #%d.',
                 $ticket->getId()
             ));
         }
 
-        $wallet->setBlockedBalance(bcsub($wallet->getBlockedBalance(), $ticketNetAmount, 2));
+        $wallet->setBlockedBalance(XafAmount::subtract($wallet->getBlockedBalance(), $ticketNetAmount));
         $wallet->touch();
 
         $agencyTx = new WalletTransaction();
@@ -759,7 +737,7 @@ class WalletService
 
         $platformWallet = $this->getOrCreatePlatformWallet();
         $platformWallet = $this->em->getRepository(Wallet::class)->find($platformWallet->getId(), LockMode::PESSIMISTIC_WRITE) ?? $platformWallet;
-        $platformAvailable = bcadd($platformWallet->getAvailableBalance(), $ticketNetAmount, 2);
+        $platformAvailable = XafAmount::add($platformWallet->getAvailableBalance(), $ticketNetAmount);
         $platformWallet->setAvailableBalance($platformAvailable);
         $platformWallet->touch();
 
@@ -795,15 +773,15 @@ class WalletService
         }
         $wallet = $this->getOrCreateWallet($agency);
         $wallet = $this->em->getRepository(Wallet::class)->find($wallet->getId(), LockMode::PESSIMISTIC_WRITE) ?? $wallet;
-        $amount = $this->money($withdrawal->getAmount());
+        $amount = $withdrawal->getAmount();
         $available = $wallet->getAvailableBalance();
 
-        if (bccomp($amount, $available, 2) === 1) {
+        if ($amount > $available) {
             throw new \RuntimeException('Solde disponible insuffisant pour cette demande de retrait.');
         }
 
-        $newAvailable = bcsub($available, $amount, 2);
-        $newReserved = bcadd($wallet->getReservedBalance(), $amount, 2);
+        $newAvailable = XafAmount::subtract($available, $amount);
+        $newReserved = XafAmount::add($wallet->getReservedBalance(), $amount);
 
         $wallet->setAvailableBalance($newAvailable);
         $wallet->setReservedBalance($newReserved);
@@ -843,15 +821,15 @@ class WalletService
         }
         $wallet = $this->getOrCreateWallet($agency);
         $wallet = $this->em->getRepository(Wallet::class)->find($wallet->getId(), LockMode::PESSIMISTIC_WRITE) ?? $wallet;
-        $amount = $this->money($withdrawal->getAmount());
+        $amount = $withdrawal->getAmount();
 
         $reserved = $wallet->getReservedBalance();
-        $newReserved = bcsub($reserved, $amount, 2);
-        if (bccomp($newReserved, '0.00', 2) === -1) {
-            $newReserved = '0.00';
+        if ($reserved < $amount) {
+            throw new \RuntimeException('Le solde réservé est insuffisant pour finaliser le retrait.');
         }
+        $newReserved = XafAmount::subtract($reserved, $amount);
 
-        $newTotalWithdrawn = bcadd($wallet->getTotalWithdrawn(), $amount, 2);
+        $newTotalWithdrawn = XafAmount::add($wallet->getTotalWithdrawn(), $amount);
 
         $wallet->setReservedBalance($newReserved);
         $wallet->setTotalWithdrawn($newTotalWithdrawn);
@@ -891,15 +869,15 @@ class WalletService
         }
         $wallet = $this->getOrCreateWallet($agency);
         $wallet = $this->em->getRepository(Wallet::class)->find($wallet->getId(), LockMode::PESSIMISTIC_WRITE) ?? $wallet;
-        $amount = $this->money($withdrawal->getAmount());
+        $amount = $withdrawal->getAmount();
 
         $reserved = $wallet->getReservedBalance();
-        $newReserved = bcsub($reserved, $amount, 2);
-        if (bccomp($newReserved, '0.00', 2) === -1) {
-            $newReserved = '0.00';
+        if ($reserved < $amount) {
+            throw new \RuntimeException('Le solde réservé est insuffisant pour libérer le retrait.');
         }
+        $newReserved = XafAmount::subtract($reserved, $amount);
 
-        $newAvailable = bcadd($wallet->getAvailableBalance(), $amount, 2);
+        $newAvailable = XafAmount::add($wallet->getAvailableBalance(), $amount);
 
         $wallet->setReservedBalance($newReserved);
         $wallet->setAvailableBalance($newAvailable);
@@ -939,23 +917,26 @@ class WalletService
 
         $wallet = $this->getOrCreateWallet($agency);
         $wallet = $this->em->getRepository(Wallet::class)->find($wallet->getId(), LockMode::PESSIMISTIC_WRITE) ?? $wallet;
-        $amount = $this->money($withdrawal->getAmount());
+        $amount = $withdrawal->getAmount();
 
-        $pendingRefunds = '0.00';
+        $pendingRefunds = 0;
         if ($this->refundRequestRepository) {
-            $pendingRefunds = $this->money($this->refundRequestRepository->getPendingRefundsAmountForAgency($agency));
+            $pendingRefunds = XafAmount::parse(
+                $this->refundRequestRepository->getPendingRefundsAmountForAgency($agency),
+                'pending_refunds',
+            );
         }
 
         $available = $wallet->getAvailableBalance();
-        $effective = bcsub($available, $pendingRefunds, 2);
-        $solvent = bccomp($effective, $amount, 2) >= 0;
+        $effective = XafAmount::subtract($available, $pendingRefunds);
+        $solvent = $effective >= $amount;
 
         return [
             'solvent' => $solvent,
             'availableBalance' => $available,
             'pendingRefunds' => $pendingRefunds,
             'withdrawalAmount' => $amount,
-            'remainingBalance' => bcsub($effective, $amount, 2),
+            'remainingBalance' => XafAmount::subtract($effective, $amount),
             'totalPendingRefunds' => $pendingRefunds,
             'message' => $solvent
                 ? 'La réserve financière de l’agence reste suffisante.'
@@ -966,23 +947,22 @@ class WalletService
     /**
      * Calcule le solde bloqué pour une agence.
      */
-    public function calculateBlockedBalance(Wallet $wallet): float
+    public function calculateBlockedBalance(Wallet $wallet): int
     {
-        return (float) $wallet->getBlockedBalance();
+        return $wallet->getBlockedBalance();
     }
 
     /**
      * Crédit manuel par administrateur.
      */
-    public function creditWalletManually(Wallet $wallet, float $amount, User $admin, string $reason): WalletTransaction
+    public function creditWalletManually(Wallet $wallet, int $amount, User $admin, string $reason): WalletTransaction
     {
-        $formattedAmount = number_format($amount, 2, '.', '');
-        if (bccomp($formattedAmount, '0.00', 2) <= 0) {
+        if ($amount <= 0) {
             throw new \InvalidArgumentException('Le montant du crédit doit être positif.');
         }
 
         $oldBalance = $wallet->getAvailableBalance();
-        $newBalance = bcadd($oldBalance, $formattedAmount, 2);
+        $newBalance = XafAmount::add($oldBalance, $amount);
         
         $wallet->setAvailableBalance($newBalance);
         $wallet->touch();
@@ -991,7 +971,7 @@ class WalletService
         $tx->setWallet($wallet);
         $tx->setType(WalletTransaction::TYPE_CREDIT);
         $tx->setSource(WalletTransaction::SOURCE_ADMIN_CREDIT);
-        $tx->setAmount($formattedAmount);
+        $tx->setAmount($amount);
         $this->snapshotTransaction($tx, $wallet);
         $tx->setAdmin($admin);
         $tx->setAdminReason($reason);
@@ -1006,19 +986,18 @@ class WalletService
     /**
      * Débit manuel par administrateur.
      */
-    public function debitWalletManually(Wallet $wallet, float $amount, User $admin, string $reason): WalletTransaction
+    public function debitWalletManually(Wallet $wallet, int $amount, User $admin, string $reason): WalletTransaction
     {
-        $formattedAmount = number_format($amount, 2, '.', '');
-        if (bccomp($formattedAmount, '0.00', 2) <= 0) {
+        if ($amount <= 0) {
             throw new \InvalidArgumentException('Le montant du débit doit être positif.');
         }
 
         $availableBalance = $wallet->getAvailableBalance();
-        if (bccomp($formattedAmount, $availableBalance, 2) === 1) {
-            throw new \RuntimeException(sprintf('Fonds insuffisants. Disponible: %s, Tentative: %s', $availableBalance, $formattedAmount));
+        if ($amount > $availableBalance) {
+            throw new \RuntimeException(sprintf('Fonds insuffisants. Disponible: %d, Tentative: %d', $availableBalance, $amount));
         }
 
-        $newBalance = bcsub($availableBalance, $formattedAmount, 2);
+        $newBalance = XafAmount::subtract($availableBalance, $amount);
         $wallet->setAvailableBalance($newBalance);
         $wallet->touch();
 
@@ -1026,7 +1005,7 @@ class WalletService
         $tx->setWallet($wallet);
         $tx->setType(WalletTransaction::TYPE_DEBIT);
         $tx->setSource(WalletTransaction::SOURCE_ADMIN_DEBIT);
-        $tx->setAmount($formattedAmount);
+        $tx->setAmount($amount);
         $this->snapshotTransaction($tx, $wallet);
         $tx->setAdmin($admin);
         $tx->setAdminReason($reason);
@@ -1049,7 +1028,7 @@ class WalletService
         $tx->setWallet($wallet);
         $tx->setType(WalletTransaction::TYPE_DEBIT);
         $tx->setSource(WalletTransaction::SOURCE_WALLET_FREEZE);
-        $tx->setAmount('0.00');
+        $tx->setAmount(0);
         $this->snapshotTransaction($tx, $wallet);
         $tx->setAdmin($admin);
         $tx->setAdminReason($reason ?? 'Portefeuille gelé par administrateur');
@@ -1070,7 +1049,7 @@ class WalletService
         $tx->setWallet($wallet);
         $tx->setType(WalletTransaction::TYPE_CREDIT);
         $tx->setSource(WalletTransaction::SOURCE_WALLET_UNFREEZE);
-        $tx->setAmount('0.00');
+        $tx->setAmount(0);
         $this->snapshotTransaction($tx, $wallet);
         $tx->setAdmin($admin);
         $tx->setAdminReason($reason ?? 'Portefeuille dégelé par administrateur');
@@ -1086,10 +1065,10 @@ class WalletService
      */
     public function getWalletBalanceSummary(Wallet $wallet): array
     {
-        $available = (float) $wallet->getAvailableBalance();
-        $reserved = (float) $wallet->getReservedBalance();
-        $blocked = (float) $wallet->getBlockedBalance();
-        $total = (float) $wallet->getTotalBalance();
+        $available = $wallet->getAvailableBalance();
+        $reserved = $wallet->getReservedBalance();
+        $blocked = $wallet->getBlockedBalance();
+        $total = $wallet->getTotalBalance();
 
         return [
             'available' => $available,
@@ -1097,8 +1076,8 @@ class WalletService
             'blocked' => $blocked,
             'total' => $total,
             'availableForWithdrawal' => $available, // <-- ADDED KEY
-            'totalEarned' => (float) $wallet->getTotalEarned(),
-            'totalWithdrawn' => (float) $wallet->getTotalWithdrawn(),
+            'totalEarned' => $wallet->getTotalEarned(),
+            'totalWithdrawn' => $wallet->getTotalWithdrawn(),
         ];
     }
 

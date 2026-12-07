@@ -22,7 +22,8 @@ use InvalidArgumentException;
  *    est absorbé par la PLATEFORME. Le bénéficiaire reçoit toujours le
  *    montant net plein, jamais amputé du frais opérateur.
  *
- * Toute la logique financière est en bcmath (chaînes), jamais en float.
+ * Les frais XAF sont calculés en entiers; les taux sont convertis en points
+ * de base avant tout calcul.
  */
 class MomoFeeService
 {
@@ -33,7 +34,7 @@ class MomoFeeService
     }
 
     /**
-     * @return array<int, array{id:string,name:string,collectionFeeRate:float,disbursementFeeRate:float,enabled:bool}>
+     * @return array<int, array{id:string,name:string,collectionFeeRate:int|float|string,disbursementFeeRate:int|float|string,enabled:bool}>
      */
     public function listOperators(bool $onlyEnabled = false): array
     {
@@ -95,34 +96,45 @@ class MomoFeeService
      * transféré. C'est un coût plateforme : ne jamais le déduire du montant
      * reçu par le bénéficiaire (client remboursé / agence qui retire).
      */
-    public function disbursementFee(string $operatorId, string $amount): string
+    public function disbursementFee(string $operatorId, int|string $amount): int
     {
-        return $this->applyRate($amount, $this->rateFor($operatorId, 'disbursementFeeRate'));
+        return $this->applyRate(XafAmount::parse($amount, 'momo.disbursementAmount'), $this->rateFor($operatorId, 'disbursementFeeRate'));
     }
 
-    private function rateFor(string $operatorId, string $field): float
+    private function rateFor(string $operatorId, string $field): int
     {
         $operator = $this->getOperator($operatorId);
         if (!$operator || !array_key_exists($field, $operator)) {
             throw new \LogicException(sprintf('Le taux de décaissement de l’opérateur "%s" n’est pas configuré.', $operatorId));
         }
 
-        if (!is_numeric($operator[$field])) {
+        $rate = $operator[$field];
+        if (is_float($rate)) {
+            $rate = json_encode($rate, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+        }
+        if (!is_int($rate) && !is_string($rate)) {
             throw new \LogicException(sprintf('Le taux de décaissement de l’opérateur "%s" est invalide.', $operatorId));
         }
-        $rate = (float) $operator[$field];
-        if ($rate < 0 || $rate > 100) {
+        if (!preg_match('/^(\d{1,3})(?:\.(\d{1,2}))?$/D', (string) $rate, $matches)) {
             throw new \LogicException(sprintf('Le taux de décaissement de l’opérateur "%s" est hors limites.', $operatorId));
         }
 
-        return $rate;
+        $wholePercent = (int) $matches[1];
+        $fractionBps = (int) str_pad($matches[2] ?? '', 2, '0');
+        $rateBps = $wholePercent * 100 + $fractionBps;
+        if ($rateBps > 10000) {
+            throw new \LogicException(sprintf('Le taux de décaissement de l’opérateur "%s" est hors limites.', $operatorId));
+        }
+
+        return $rateBps;
     }
 
-    private function applyRate(string $baseAmount, float $ratePercent): string
+    private function applyRate(int $baseAmount, int $rateBps): int
     {
-        $rate = number_format($ratePercent, 4, '.', '');
-        $fee = bcdiv(bcmul($baseAmount, $rate, 6), '100', 2);
+        if ($baseAmount < 0) {
+            throw new \InvalidArgumentException('Le montant du décaissement ne peut pas être négatif.');
+        }
 
-        return bccomp($fee, '0.00', 2) < 0 ? '0.00' : $fee;
+        return XafAmount::multiplyDivide($baseAmount, $rateBps, 10000, true);
     }
 }

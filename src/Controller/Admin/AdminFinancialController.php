@@ -22,6 +22,7 @@ use App\Repository\RefundRequestRepository;
 use App\Repository\TicketRepository;
 use App\Repository\UserRepository;
 use App\Service\FinancialReconciliationService;
+use App\Service\XafAmount;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -108,7 +109,7 @@ class AdminFinancialController extends AbstractController
                     'available' => $agencyAvailable,
                     'blocked' => $agencyBlocked,
                     'reserved' => $agencyReserved,
-                    'total' => bcadd(bcadd($agencyAvailable, $agencyBlocked, 2), $agencyReserved, 2),
+                    'total' => XafAmount::add(XafAmount::add($agencyAvailable, $agencyBlocked), $agencyReserved),
                 ],
                 'systemFunds' => [
                     'platformAvailable' => $platform['available'],
@@ -127,16 +128,15 @@ class AdminFinancialController extends AbstractController
         $platform = $this->walletRepository->getPlatformWalletSummary();
         $rows = [
             ['type', 'available', 'blocked', 'reserved', 'total'],
-            ['platform', $platform['available'], $platform['blocked'], $platform['reserved'], bcadd(bcadd($platform['available'], $platform['blocked'], 2), $platform['reserved'], 2)],
+            ['platform', $platform['available'], $platform['blocked'], $platform['reserved'], XafAmount::add(XafAmount::add($platform['available'], $platform['blocked']), $platform['reserved'])],
             [
                 'agencies',
                 $this->walletRepository->getTotalAvailableBalance(),
                 $this->walletRepository->getTotalBlockedBalance(),
                 $this->walletRepository->getTotalReservedBalance(),
-                bcadd(
-                    bcadd($this->walletRepository->getTotalAvailableBalance(), $this->walletRepository->getTotalBlockedBalance(), 2),
+                XafAmount::add(
+                    XafAmount::add($this->walletRepository->getTotalAvailableBalance(), $this->walletRepository->getTotalBlockedBalance()),
                     $this->walletRepository->getTotalReservedBalance(),
-                    2
                 )
             ],
         ];
@@ -250,15 +250,15 @@ class AdminFinancialController extends AbstractController
         $previousEnd->modify('-1 ' . $unit);
 
         $previousRevenue = $this->walletTransactionRepository->getPlatformRevenue($previousStart, $previousEnd);
-        $revenueGrowthRate = $this->calculateGrowthRate((float) $previousRevenue, (float) $platformRevenue);
+        $revenueGrowthRate = $this->calculateGrowthRate($previousRevenue, $platformRevenue);
 
         return $this->json([
             'success' => true,
             'data' => [
                 'kpis' => [
-                    'platformRevenue' => (float) $platformRevenue,
+                    'platformRevenue' => $platformRevenue,
                     'platformFees' => $platformFees,
-                    'netEarnings' => (float) $platformNetEarnings,
+                    'netEarnings' => $platformNetEarnings,
                     'revenueGrowthRate' => $revenueGrowthRate,
                 ],
                 'revenueByAgency' => $revenueByAgency,
@@ -302,12 +302,12 @@ class AdminFinancialController extends AbstractController
         $refundsTrend = $this->getPlatformRefundsTrend($startDate, $endDate, 'daily');
 
         $financialSummary = [
-            'totalBalance' => (float) $this->walletRepository->getTotalBalance(),
-            'availableBalance' => (float) $this->walletRepository->getTotalAvailableBalance(),
-            'reservedBalance' => (float) $this->walletRepository->getTotalReservedBalance(),
-            'pendingWithdrawals' => (float) $this->withdrawalRepository->getPendingWithdrawalsAmount(),
-            'pendingRefunds' => (float) $this->paymentLogRepository->getPendingRefundsAmount(),
-            'commissionEarnings' => $platformFees['platformFees'] ?? 0.0,
+            'totalBalance' => $this->walletRepository->getTotalBalance(),
+            'availableBalance' => $this->walletRepository->getTotalAvailableBalance(),
+            'reservedBalance' => $this->walletRepository->getTotalReservedBalance(),
+            'pendingWithdrawals' => $this->withdrawalRepository->getPendingWithdrawalsAmount(),
+            'pendingRefunds' => $this->paymentLogRepository->getPendingRefundsAmount(),
+            'commissionEarnings' => $platformFees['platformFees'] ?? 0,
         ];
 
         $agencyMetrics = $this->getRevenueByAgency($startDate, $endDate);
@@ -316,7 +316,7 @@ class AdminFinancialController extends AbstractController
             $agencyPerformance[] = [
                 'agencyId' => '',
                 'agencyName' => $agencyRow['agency'] ?? '',
-                'revenue' => (float) ($agencyRow['revenue'] ?? 0),
+                'revenue' => $agencyRow['revenue'] ?? 0,
                 'reservations' => 0,
                 'fillRate' => 0.0,
                 'cancellationRate' => 0.0,
@@ -329,13 +329,13 @@ class AdminFinancialController extends AbstractController
         $routePerformance = [];
         foreach ($routes as $routeRow) {
             $bookings = (int) ($routeRow['reservationCount'] ?? 0);
-            $totalAmount = (float) ($routeRow['totalAmount'] ?? 0);
+            $totalAmount = XafAmount::parse($routeRow['totalAmount'] ?? 0, 'financial.routeTotal');
             $routePerformance[] = [
                 'route' => $routeRow['route'] ?? '',
                 'revenue' => $totalAmount,
                 'bookings' => $bookings,
                 'fillRate' => 0.0,
-                'averagePrice' => $bookings > 0 ? round($totalAmount / $bookings, 2) : 0.0,
+                'averagePrice' => $bookings > 0 ? intdiv($totalAmount, $bookings) : 0,
             ];
         }
 
@@ -343,7 +343,7 @@ class AdminFinancialController extends AbstractController
         foreach ($revenueChartData['labels'] as $index => $label) {
             $revenueByPeriod[] = [
                 'period' => $label,
-                'revenue' => (float) ($revenueChartData['revenueSeries'][$index] ?? 0),
+                'revenue' => $revenueChartData['revenueSeries'][$index] ?? 0,
                 'reservations' => 0,
                 'growthRate' => 0.0,
             ];
@@ -374,10 +374,10 @@ class AdminFinancialController extends AbstractController
             'success' => true,
             'data' => [
                 'kpis' => [
-                    'totalRevenue' => (float) $platformRevenue,
+                    'totalRevenue' => $platformRevenue,
                     'grossTurnover' => 0.0,
-                    'netRevenue' => (float) $platformNetEarnings,
-                    'platformFees' => $platformFees['platformFees'] ?? 0.0,
+                    'netRevenue' => $platformNetEarnings,
+                    'platformFees' => $platformFees['platformFees'] ?? 0,
                     'totalReservations' => array_sum(array_column($routePerformance, 'bookings')),
                     'totalTrips' => 0,
                     'totalUsers' => $this->userRepository->count([]),
@@ -387,8 +387,8 @@ class AdminFinancialController extends AbstractController
                     'cancellationRate' => 0.0,
                     'completionRate' => 0.0,
                     'totalTransactions' => 0,
-                    'totalWithdrawals' => (float) $this->withdrawalRepository->getPendingWithdrawalsAmount(),
-                    'totalRefunds' => (float) $this->paymentLogRepository->getPendingRefundsAmount(),
+                    'totalWithdrawals' => $this->withdrawalRepository->getPendingWithdrawalsAmount(),
+                    'totalRefunds' => $this->paymentLogRepository->getPendingRefundsAmount(),
                     'revenueGrowthRate' => 0.0,
                     'userGrowthRate' => 0.0,
                     'reservationGrowthRate' => 0.0,
@@ -400,7 +400,7 @@ class AdminFinancialController extends AbstractController
                 'routePerformance' => $routePerformance,
                 'paymentDistribution' => array_map(fn($row) => [
                     'method' => $row['label'] ?? '',
-                    'amount' => (float) ($row['value'] ?? 0),
+                    'amount' => XafAmount::parse($row['value'] ?? 0, 'financial.paymentDistribution'),
                     'count' => (int) ($row['value'] ?? 0),
                     'percentage' => (float) ($row['percentage'] ?? 0),
                 ], $paymentDistribution),
@@ -408,13 +408,13 @@ class AdminFinancialController extends AbstractController
                     'status' => $row['status'] ?? '',
                     'count' => (int) ($row['count'] ?? 0),
                     'percentage' => (float) ($row['percentage'] ?? 0),
-                    'amount' => (float) ($row['amount'] ?? 0),
+                    'amount' => XafAmount::parse($row['amount'] ?? 0, 'financial.statusDistribution'),
                 ], $reservationStatusDistribution),
                 'revenueChartData' => [
                     'labels' => $revenueChartData['labels'],
                     'datasets' => [[
                         'label' => 'Revenu total',
-                        'data' => array_map('floatval', $revenueChartData['revenueSeries']),
+                        'data' => $revenueChartData['revenueSeries'],
                         'color' => '#2563eb',
                         'fill' => 'rgba(37, 99, 235, 0.1)',
                         'type' => 'line',
@@ -443,7 +443,7 @@ class AdminFinancialController extends AbstractController
                     'labels' => array_column($agencyPerformance, 'agencyName'),
                     'datasets' => [[
                         'label' => 'Revenu par agence',
-                        'data' => array_map(fn($row) => (float) ($row['revenue'] ?? 0), $agencyPerformance),
+                        'data' => array_map(fn($row) => $row['revenue'] ?? 0, $agencyPerformance),
                         'color' => '#2563eb',
                         'type' => 'bar',
                     ]],
@@ -473,7 +473,7 @@ class AdminFinancialController extends AbstractController
                 'status' => $row['status'] ?? 'UNKNOWN',
                 'count' => (int) ($row['count'] ?? 0),
                 'percentage' => 0.0,
-                'amount' => (float) ($row['amount'] ?? 0),
+                'amount' => XafAmount::parse($row['amount'] ?? 0, 'financial.statusDistribution'),
             ];
         }
 
@@ -570,8 +570,8 @@ class AdminFinancialController extends AbstractController
         // Tri par date ou montant selon les paramètres (par défaut: date décroissante)
         usort($all, static function (array $a, array $b) use ($sortBy, $sortOrder) {
             $cmp = match ($sortBy) {
-                'amount' => ((float) ($a['amount'] ?? 0)) <=> ((float) ($b['amount'] ?? 0)),
-                'feeAmount' => ((float) ($a['feeAmount'] ?? 0)) <=> ((float) ($b['feeAmount'] ?? 0)),
+                'amount' => ($a['amount'] ?? 0) <=> ($b['amount'] ?? 0),
+                'feeAmount' => ($a['feeAmount'] ?? 0) <=> ($b['feeAmount'] ?? 0),
                 default => strcmp(
                     (string) ($a['initiatedAt'] ?? $a['date'] ?? ''),
                     (string) ($b['initiatedAt'] ?? $b['date'] ?? '')
@@ -649,9 +649,9 @@ class AdminFinancialController extends AbstractController
                 'id' => 'PAY-' . $log->getId(),
                 'source' => WalletTransaction::SOURCE_RESERVATION_PAYMENT,
                 'type' => 'PAYMENT',
-                'amount' => (float) $log->getAmount(),
-                'feeAmount' => $creditTx ? (float) $creditTx->getFeeAmount() : 0.0,
-                'balanceAfter' => $creditTx ? (float) $creditTx->getBalanceAfter() : null,
+                'amount' => $log->getAmount(),
+                'feeAmount' => $creditTx?->getFeeAmount() ?? 0,
+                'balanceAfter' => $creditTx?->getBalanceAfter(),
                 'description' => sprintf('Paiement réservation #%d via %s', $reservation?->getId() ?? 0, $log->getOperator()),
                 'initiatedAt' => $log->getCreatedAt()?->format('c'),
                 'validatedAt' => $validatedAt,
@@ -661,7 +661,7 @@ class AdminFinancialController extends AbstractController
                 'reservation' => [
                     'id' => $reservation?->getId(),
                     'ref' => $reservation?->getTransactionReference(),
-                    'amount' => $reservation ? (float) $reservation->getTotalAmount() : null,
+                    'amount' => $reservation?->getTotalAmountXaf(),
                 ],
                 'payment' => [
                     'reference' => $log->getReference(),
@@ -746,16 +746,16 @@ class AdminFinancialController extends AbstractController
             };
 
             $amount = $rr->getStatus() === RefundRequest::STATUS_COMPLETED
-                ? (float) $rr->getRefundedAmount()
-                : (float) $rr->getRequestedAmount();
+                ? $rr->getRefundedAmount()
+                : $rr->getRequestedAmount();
 
             $out[] = [
                 'id' => 'REF-' . $rr->getId(),
                 'source' => WalletTransaction::SOURCE_REFUND,
                 'type' => 'REFUND',
                 'amount' => $amount,
-                'feeAmount' => 0.0,
-                'balanceAfter' => $debitTx ? (float) $debitTx->getBalanceAfter() : null,
+                'feeAmount' => 0,
+                'balanceAfter' => $debitTx?->getBalanceAfter(),
                 'description' => sprintf('Remboursement réservation #%d (%s)', $reservation?->getId() ?? 0, $rr->getReason()),
                 'initiatedAt' => $rr->getCreatedAt()?->format('c'),
                 'validatedAt' => $rr->getProcessedAt()?->format('c'),
@@ -764,8 +764,8 @@ class AdminFinancialController extends AbstractController
                 'wallet' => ['id' => $debitTx?->getWallet()?->getId()],
                 'refund' => [
                     'id' => $rr->getId(),
-                    'requestedAmount' => (float) $rr->getRequestedAmount(),
-                    'refundedAmount' => (float) $rr->getRefundedAmount(),
+                    'requestedAmount' => $rr->getRequestedAmount(),
+                    'refundedAmount' => $rr->getRefundedAmount(),
                     'status' => $rr->getStatus(),
                     'processedByAdmin' => $rr->getProcessedByAdmin()?->getFullName(),
                 ],
@@ -824,8 +824,8 @@ class AdminFinancialController extends AbstractController
                 'id' => 'WD-' . $wr->getId(),
                 'source' => $source,
                 'type' => 'WITHDRAWAL',
-                'amount' => (float) $wr->getAmount(),
-                'feeAmount' => 0.0,
+                'amount' => $wr->getAmount(),
+                'feeAmount' => 0,
                 'balanceAfter' => null,
                 'description' => sprintf('Retrait %s — %s', $wr->getMethod(), $agency?->getName() ?? 'Inconnue'),
                 'initiatedAt' => $wr->getCreatedAt()?->format('c'),
@@ -835,7 +835,7 @@ class AdminFinancialController extends AbstractController
                 'wallet' => ['id' => null],
                 'withdrawal' => [
                     'id' => $wr->getId(),
-                    'amount' => (float) $wr->getAmount(),
+                    'amount' => $wr->getAmount(),
                     'method' => $wr->getMethod(),
                     'status' => $wr->getStatus(),
                     'forcePaid' => $wr->isForcePaid(),
@@ -908,9 +908,9 @@ class AdminFinancialController extends AbstractController
                 'id' => 'TX-' . $wt->getId(),
                 'source' => $wt->getSource(),
                 'type' => $this->mapSourceToType($wt->getSource()),
-                'amount' => (float) $wt->getAmount(),
-                'feeAmount' => (float) $wt->getFeeAmount(),
-                'balanceAfter' => (float) $wt->getBalanceAfter(),
+                'amount' => $wt->getAmount(),
+                'feeAmount' => $wt->getFeeAmount(),
+                'balanceAfter' => $wt->getBalanceAfter(),
                 'description' => $wt->getDescription(),
                 'initiatedAt' => $wt->getCreatedAt()?->format('c'),
                 // Écritures instantanées par nature : pas de workflow
@@ -1050,25 +1050,25 @@ class AdminFinancialController extends AbstractController
         $previousEnd->modify('-1 ' . $unit);
 
         $previousGMV = $this->getGMV($previousStart, $previousEnd);
-        $gmvGrowthRate = $this->calculateGrowthRate((float) $previousGMV, (float) $gmv);
+        $gmvGrowthRate = $this->calculateGrowthRate($previousGMV, $gmv);
 
         return $this->json([
             'success' => true,
             'data' => [
                 'kpis' => [
-                    'grossMerchandiseValue' => (float) $gmv,
-                    'totalWalletBalance' => (float) $totalWalletBalances['total'],
-                    'availableBalance' => (float) $totalWalletBalances['available'],
-                    'reservedBalance' => (float) $totalWalletBalances['reserved'],
-                    'platformBalance' => (float) $platformBalance,
-                    'totalWithdrawals' => (float) $withdrawalMetrics['totalAmount'],
-                    'pendingWithdrawals' => (float) $withdrawalMetrics['pendingAmount'],
-                    'totalRefunds' => (float) $refundMetrics['totalAmount'],
-                    'pendingRefunds' => (float) $refundMetrics['pendingAmount'],
+                    'grossMerchandiseValue' => $gmv,
+                    'totalWalletBalance' => $totalWalletBalances['total'],
+                    'availableBalance' => $totalWalletBalances['available'],
+                    'reservedBalance' => $totalWalletBalances['reserved'],
+                    'platformBalance' => $platformBalance,
+                    'totalWithdrawals' => $withdrawalMetrics['totalAmount'],
+                    'pendingWithdrawals' => $withdrawalMetrics['pendingAmount'],
+                    'totalRefunds' => $refundMetrics['totalAmount'],
+                    'pendingRefunds' => $refundMetrics['pendingAmount'],
                     'transactionVolume' => $transactionVolume,
                     'gmvGrowthRate' => $gmvGrowthRate,
-                    'netMargin' => $this->calculateNetMargin((float) $gmv, (float) $platformBalance),
-                    'averageBasket' => $this->calculateAverageBasket((float) $gmv, $transactionVolume),
+                    'netMargin' => $this->calculateNetMargin($gmv, $platformBalance),
+                    'averageBasket' => $this->calculateAverageBasket($gmv, $transactionVolume),
                 ],
                 'revenueByAgency' => $revenueByAgency,
                 'chartData' => [
@@ -1111,21 +1111,21 @@ class AdminFinancialController extends AbstractController
         $results = $query->getQuery()->getResult();
 
         $fees = [
-            'platformFees' => 0.0,
-            'adminCredits' => 0.0,
-            'adminDebits' => 0.0,
+            'platformFees' => 0,
+            'adminCredits' => 0,
+            'adminDebits' => 0,
         ];
 
         foreach ($results as $row) {
             switch ($row['source']) {
                 case WalletTransaction::SOURCE_PLATFORM_FEE:
-                    $fees['platformFees'] += (float) $row['total'];
+                    $fees['platformFees'] = XafAmount::add($fees['platformFees'], XafAmount::parse($row['total'], 'financial.platformFees'));
                     break;
                 case WalletTransaction::SOURCE_ADMIN_CREDIT:
-                    $fees['adminCredits'] += (float) $row['total'];
+                    $fees['adminCredits'] = XafAmount::add($fees['adminCredits'], XafAmount::parse($row['total'], 'financial.adminCredits'));
                     break;
                 case WalletTransaction::SOURCE_ADMIN_DEBIT:
-                    $fees['adminDebits'] += (float) $row['total'];
+                    $fees['adminDebits'] = XafAmount::add($fees['adminDebits'], XafAmount::parse($row['total'], 'financial.adminDebits'));
                     break;
             }
         }
@@ -1136,7 +1136,7 @@ class AdminFinancialController extends AbstractController
     /**
      * Get platform net earnings (revenue minus costs).
      */
-    private function getPlatformNetEarnings(\DateTimeInterface $startDate, \DateTimeInterface $endDate): string
+    private function getPlatformNetEarnings(\DateTimeInterface $startDate, \DateTimeInterface $endDate): int
     {
         // Les remboursements client ne déduisent pas les 500 FCFA de frais
         // Transito selon le modèle économique. Ne jamais soustraire ici les
@@ -1144,7 +1144,7 @@ class AdminFinancialController extends AbstractController
         // artificiellement négatif.
         $revenue = $this->walletTransactionRepository->getPlatformEconomicRevenue($startDate, $endDate);
 
-        return number_format((float) $revenue, 2, '.', '');
+        return $revenue;
     }
 
     /**
@@ -1172,7 +1172,7 @@ class AdminFinancialController extends AbstractController
         foreach ($results as $index => $row) {
             $revenueByAgency[] = [
                 'agency' => $row['agency'],
-                'revenue' => (float) $row['revenue'],
+                'revenue' => XafAmount::parse($row['revenue'], 'financial.agencyRevenue'),
                 'color' => $colors[$index % count($colors)],
             ];
         }
@@ -1203,7 +1203,7 @@ class AdminFinancialController extends AbstractController
         foreach ($results as $row) {
             $revenueByRoute[] = [
                 'route' => $row['route'],
-                'revenue' => (float) $row['revenue'],
+                'revenue' => XafAmount::parse($row['revenue'], 'financial.routeRevenue'),
             ];
         }
 
@@ -1255,8 +1255,10 @@ class AdminFinancialController extends AbstractController
         foreach ($revenueChartData['labels'] as $label) {
             // For simplicity, we'll use the same values for demo
             // In a real implementation, these would come from separate queries
-            $beneficeSeries[] = (float) ($revenueChartData['revenueSeries'][array_key_last($beneficeSeries)] ?? 0 * 0.3);
-            $commissionsSeries[] = (float) ($revenueChartData['revenueSeries'][array_key_last($commissionsSeries)] ?? 0 * 0.1);
+            $index = count($beneficeSeries);
+            $revenue = XafAmount::parse($revenueChartData['revenueSeries'][$index] ?? 0, 'financial.revenueSeries');
+            $beneficeSeries[] = $revenue;
+            $commissionsSeries[] = $revenue;
         }
 
         return [
@@ -1290,7 +1292,7 @@ class AdminFinancialController extends AbstractController
 
         foreach ($results as $row) {
             $labels[] = $row['period'];
-            $series[] = (float) ($row['total'] ?? 0);
+            $series[] = XafAmount::parse($row['total'] ?? 0, 'financial.refundsTrend');
         }
 
         return [
@@ -1302,7 +1304,7 @@ class AdminFinancialController extends AbstractController
     /**
      * Get Gross Merchandise Value (total transaction volume).
      */
-    private function getGMV(\DateTimeInterface $startDate, \DateTimeInterface $endDate): string
+    private function getGMV(\DateTimeInterface $startDate, \DateTimeInterface $endDate): int
     {
         $query = $this->reservationRepository->createQueryBuilder('r')
             ->select('SUM(r.totalAmount) as total')
@@ -1315,7 +1317,7 @@ class AdminFinancialController extends AbstractController
 
         $result = $query->getSingleScalarResult();
 
-        return $result ?? '0.00';
+        return XafAmount::parse($result ?? 0, 'financial.gmv');
     }
 
     /**
@@ -1328,9 +1330,9 @@ class AdminFinancialController extends AbstractController
         $reserved = $this->walletRepository->getTotalReservedBalance();
 
         return [
-            'total' => (float) $total,
-            'available' => (float) $available,
-            'reserved' => (float) $reserved,
+            'total' => $total,
+            'available' => $available,
+            'reserved' => $reserved,
         ];
     }
 
@@ -1361,9 +1363,9 @@ class AdminFinancialController extends AbstractController
 
         return [
             'totalCount' => (int) ($result['totalCount'] ?? 0),
-            'totalAmount' => (float) ($result['totalAmount'] ?? 0),
+            'totalAmount' => XafAmount::parse($result['totalAmount'] ?? 0, 'financial.withdrawalTotal'),
             'pendingCount' => (int) ($pendingResult['pendingCount'] ?? 0),
-            'pendingAmount' => (float) ($pendingResult['pendingAmount'] ?? 0),
+            'pendingAmount' => XafAmount::parse($pendingResult['pendingAmount'] ?? 0, 'financial.withdrawalPending'),
         ];
     }
 
@@ -1394,9 +1396,9 @@ class AdminFinancialController extends AbstractController
 
         return [
             'totalCount' => (int) ($result['totalCount'] ?? 0),
-            'totalAmount' => (float) ($result['totalAmount'] ?? 0),
+            'totalAmount' => XafAmount::parse($result['totalAmount'] ?? 0, 'financial.refundTotal'),
             'pendingCount' => (int) ($pendingResult['pendingCount'] ?? 0),
-            'pendingAmount' => (float) ($pendingResult['pendingAmount'] ?? 0),
+            'pendingAmount' => XafAmount::parse($pendingResult['pendingAmount'] ?? 0, 'financial.refundPending'),
         ];
     }
 
@@ -1422,7 +1424,7 @@ class AdminFinancialController extends AbstractController
     /**
      * Get platform balance.
      */
-    private function getPlatformBalance(): string
+    private function getPlatformBalance(): int
     {
         $summary = $this->walletRepository->getPlatformWalletSummary();
         return $summary['available'];
@@ -1453,7 +1455,7 @@ class AdminFinancialController extends AbstractController
 
         foreach ($results as $row) {
             $labels[] = $row['period'];
-            $series[] = (float) ($row['total'] ?? 0);
+            $series[] = XafAmount::parse($row['total'] ?? 0, 'financial.gmvSeries');
         }
 
         return [
@@ -1513,18 +1515,19 @@ class AdminFinancialController extends AbstractController
 
         foreach ($results as $row) {
             $snapshotComplete = (int) ($row['missingSnapshots'] ?? 0) === 0;
-            $ca = $snapshotComplete && $row['ca'] !== null ? (int) $row['ca'] : null;
-            $commission = $snapshotComplete && $row['commission'] !== null ? (int) $row['commission'] : null;
+            $ca = $snapshotComplete && $row['ca'] !== null ? XafAmount::parse($row['ca'], 'financial.agencyTicketAmount') : null;
+            $commission = $snapshotComplete && $row['commission'] !== null ? XafAmount::parse($row['commission'], 'financial.agencyServiceFee') : null;
             $transactions = (int) ($row['transactions'] ?? 0);
-            $margin = $ca !== null && $commission !== null && ($ca + $commission) > 0
-                ? round(($ca / ($ca + $commission)) * 100, 2)
+            $agencyTotal = $ca !== null && $commission !== null ? XafAmount::add($ca, $commission) : 0;
+            $margin = $agencyTotal > 0
+                ? round(($ca / $agencyTotal) * 100, 2)
                 : null;
 
             $financialDetail[] = [
                 'agency' => $row['agency'],
                 'ca' => $ca,
                 'commission' => $commission,
-                'netRevenue' => $ca,
+                'netRevenue' => $commission,
                 'margin' => $margin,
                 'transactions' => $transactions,
                 'snapshotComplete' => $snapshotComplete,
@@ -1537,7 +1540,7 @@ class AdminFinancialController extends AbstractController
     /**
      * Calculate growth rate.
      */
-    private function calculateGrowthRate(float $previousValue, float $currentValue): float
+    private function calculateGrowthRate(int $previousValue, int $currentValue): float
     {
         if ($previousValue == 0) {
             return $currentValue > 0 ? 100.0 : 0.0;
@@ -1549,7 +1552,7 @@ class AdminFinancialController extends AbstractController
     /**
      * Calculate net margin percentage.
      */
-    private function calculateNetMargin(float $gmv, float $platformBalance): float
+    private function calculateNetMargin(int $gmv, int $platformBalance): float
     {
         if ($gmv == 0) {
             return 0.0;
@@ -1561,13 +1564,16 @@ class AdminFinancialController extends AbstractController
     /**
      * Calculate average basket size.
      */
-    private function calculateAverageBasket(float $gmv, int $transactionCount): float
+    private function calculateAverageBasket(int $gmv, int $transactionCount): int
     {
         if ($transactionCount == 0) {
-            return 0.0;
+            return 0;
         }
 
-        return round($gmv / $transactionCount, 2);
+        $average = intdiv($gmv, $transactionCount);
+        $remainder = $gmv % $transactionCount;
+
+        return $remainder >= intdiv($transactionCount + 1, 2) ? $average + 1 : $average;
     }
 
     /**

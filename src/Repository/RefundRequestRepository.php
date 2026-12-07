@@ -4,6 +4,7 @@ namespace App\Repository;
 
 use App\Entity\Agency;
 use App\Entity\RefundRequest;
+use App\Service\XafAmount;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
 use Doctrine\Persistence\ManagerRegistry;
 
@@ -20,7 +21,7 @@ class RefundRequestRepository extends ServiceEntityRepository
     /**
      * Get the total amount of pending refund requests for a specific agency
      */
-    public function getPendingRefundsAmountForAgency(Agency $agency): float
+    public function getPendingRefundsAmountForAgency(Agency $agency): int
     {
         $result = $this->createQueryBuilder('rr')
             ->select('SUM(rr.requestedAmount) as total')
@@ -31,7 +32,7 @@ class RefundRequestRepository extends ServiceEntityRepository
             ->getQuery()
             ->getSingleScalarResult();
 
-        return (float) ($result ?? '0.00');
+        return XafAmount::parse($result ?? 0, 'refunds.pendingAgency');
     }
 
     /**
@@ -72,7 +73,7 @@ class RefundRequestRepository extends ServiceEntityRepository
     /**
      * Get the total amount of all pending refund requests
      */
-    public function getTotalPendingRefundsAmount(): float
+    public function getTotalPendingRefundsAmount(): int
     {
         $result = $this->createQueryBuilder('rr')
             ->select('SUM(rr.requestedAmount) as total')
@@ -81,10 +82,10 @@ class RefundRequestRepository extends ServiceEntityRepository
             ->getQuery()
             ->getSingleScalarResult();
 
-        return (float) ($result ?? '0.00');
+        return XafAmount::parse($result ?? 0, 'refunds.totalPending');
     }
 
-    public function getPendingLateRefundsAmount(): string
+    public function getPendingLateRefundsAmount(): int
     {
         $result = $this->createQueryBuilder('rr')
             ->select('COALESCE(SUM(rr.requestedAmount), 0)')
@@ -96,13 +97,13 @@ class RefundRequestRepository extends ServiceEntityRepository
             ->getQuery()
             ->getSingleScalarResult();
 
-        return (string) ($result ?? '0.00');
+        return XafAmount::parse($result ?? 0, 'refunds.pendingLate');
     }
 
     /**
      * Get the total amount of pending refund requests for multiple agencies
      */
-    public function getPendingRefundsAmountForAgencies(array $agencies): float
+    public function getPendingRefundsAmountForAgencies(array $agencies): int
     {
         $result = $this->createQueryBuilder('rr')
             ->select('SUM(rr.requestedAmount) as total')
@@ -113,7 +114,7 @@ class RefundRequestRepository extends ServiceEntityRepository
             ->getQuery()
             ->getSingleScalarResult();
 
-        return (float) ($result ?? '0.00');
+        return XafAmount::parse($result ?? 0, 'refunds.pendingAgencies');
     }
 
     //    /**

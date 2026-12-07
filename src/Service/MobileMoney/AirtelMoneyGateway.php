@@ -2,6 +2,7 @@
 
 namespace App\Service\MobileMoney;
 
+use App\Service\XafAmount;
 use Psr\Cache\CacheItemPoolInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
@@ -72,7 +73,7 @@ final class AirtelMoneyGateway implements MobileMoneyGatewayInterface
                     'msisdn' => $this->normalizeMsisdnForAirtel($msisdn),
                 ],
                 'transaction' => [
-                    'amount' => (float) $amount, // Airtel attend un nombre JSON, pas une chaîne
+                    'amount' => XafAmount::parse($amount, 'airtel.collection.amount'),
                     'country' => $this->country,
                     'currency' => $this->currency,
                     'id' => $referenceId,
@@ -114,7 +115,7 @@ final class AirtelMoneyGateway implements MobileMoneyGatewayInterface
                 'reference' => $externalId,
                 'pin' => $this->encryptPin(),
                 'transaction' => [
-                    'amount' => (float) $amount,
+                    'amount' => XafAmount::parse($amount, 'airtel.disbursement.amount'),
                     'id' => $referenceId,
                     'type' => 'B2C',
                 ],

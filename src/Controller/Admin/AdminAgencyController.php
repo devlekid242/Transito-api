@@ -601,8 +601,8 @@ class AdminAgencyController extends AbstractController
 
         // Get wallet info
         $wallet = $agency->getWallet();
-        $balance = $wallet ? (float) $wallet->getTotalEarned() : 0;
-        $reservedBalance = $wallet ? (float) $wallet->getReservedBalance() : 0;
+        $balance = $wallet ? $wallet->getTotalEarned() : 0;
+        $reservedBalance = $wallet ? $wallet->getReservedBalance() : 0;
 
         // Get top routes for this agency
         $topRoutes = $this->tripRepository->getTopRoutesByAgency($agency, 5);
@@ -1148,9 +1148,9 @@ class AdminAgencyController extends AbstractController
         $wallet = $agency->getWallet();
         if ($wallet) {
             $data['wallet'] = [
-                'balance' => (float) $wallet->getAvailableBalance(),
-                'reservedBalance' => (float) $wallet->getReservedBalance(),
-                'availableBalance' => (float) ($wallet->getAvailableBalance() - $wallet->getReservedBalance()),
+                'balance' => $wallet->getAvailableBalance(),
+                'reservedBalance' => $wallet->getReservedBalance(),
+                'availableBalance' => $wallet->getAvailableBalance() - $wallet->getReservedBalance(),
                 'currency' => 'XAF',
                 // 'currency' => $wallet->getCurrency(),
             ];
@@ -1203,7 +1203,7 @@ class AdminAgencyController extends AbstractController
             'tripDate' => $tripDate,
             'departureTimeOfDay' => $departureTimeOfDay,
             'arrivalTimeOfDay' => $arrivalTimeOfDay,
-            'price' => (float) $trip->getPrice(),
+            'price' => $trip->getPrice(),
             'status' => $this->statusMapperService->mapTripStatus($trip->getStatus()),
             'seatsReserved' => $reserved,
             'maxSeats' => $capacity,
@@ -1223,7 +1223,7 @@ class AdminAgencyController extends AbstractController
         return [
             'id' => $reservation->getId(),
             'reference' => $reservation->getTransactionReference(),
-            'totalAmount' => (float) $reservation->getTotalAmount(),
+            'totalAmount' => $reservation->getTotalAmountXaf(),
             'paymentMethod' => $reservation->getPaymentMethod(),
             'paymentStatus' => $reservation->getPaymentStatus(),
             'paymentPhone' => $reservation->getPaymentPhone(),

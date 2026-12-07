@@ -52,7 +52,7 @@ final class FinancialWorkflowAuditService
                     $issues[] = $this->issue('PAYMENT_CHAIN', $reservationId, sprintf(
                         'Réservation payée mais %d paiement(s) SUCCESS trouvé(s), 1 attendu.', count($successPayments)
                     ));
-                } elseif (bccomp((string) $successPayments[0]->getAmount(), $initialSnapshot->getTotalPaid() . '.00', 2) !== 0) {
+                } elseif ($successPayments[0]->getAmount() !== $initialSnapshot->getTotalPaid()) {
                     $issues[] = $this->issue('PAYMENT_AMOUNT', $reservationId, sprintf(
                         'Montant SUCCESS %s différent du total du snapshot initial %d XAF.',
                         $successPayments[0]->getAmount(), $initialSnapshot->getTotalPaid()
@@ -72,18 +72,18 @@ final class FinancialWorkflowAuditService
             ]);
 
             if ($reservation->getPaymentStatus() === 'paye' && $initialSnapshot) {
-                $expectedNet = $initialSnapshot->getTicketAmount() . '.00';
-                $expectedServiceFee = $initialSnapshot->getServiceFeeAmount() . '.00';
+                $expectedNet = $initialSnapshot->getTicketAmount();
+                $expectedServiceFee = $initialSnapshot->getServiceFeeAmount();
                 if (count($creditRows) !== 1) {
                     $issues[] = $this->issue('LEDGER_AGENCY_CREDIT', $reservationId, sprintf(
                         'Paiement confirmé : %d crédit(s) agence trouvé(s), 1 attendu.', count($creditRows)
                     ));
-                } elseif (bccomp((string) $creditRows[0]->getAmount(), $expectedNet, 2) !== 0) {
+                } elseif ($creditRows[0]->getAmount() !== $expectedNet) {
                     $issues[] = $this->issue('LEDGER_AGENCY_AMOUNT', $reservationId, sprintf(
                         'Crédit agence %s différent du net attendu %s.', $creditRows[0]->getAmount(), $expectedNet
                     ));
                 }
-                if (count($feeRows) !== 1 || bccomp((string) ($feeRows[0]->getAmount() ?? '0.00'), $expectedServiceFee, 2) !== 0) {
+                if (count($feeRows) !== 1 || $feeRows[0]->getAmount() !== $expectedServiceFee) {
                     $issues[] = $this->issue('LEDGER_PLATFORM_FEE', $reservationId, 'Les frais de service du snapshot initial ne sont pas expliqués exactement une fois.');
                 }
             }

@@ -8,6 +8,7 @@ use ApiPlatform\Metadata\Get;
 use ApiPlatform\Metadata\GetCollection;
 use App\Controller\PaymentController;
 use App\Repository\PaymentLogRepository;
+use App\Service\XafAmount;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
 use Symfony\Component\Serializer\Attribute\Groups;
@@ -96,9 +97,9 @@ class PaymentLog
     #[ORM\Column(name: 'idempotency_key', length: 100, nullable: true, unique: true)]
     private ?string $idempotencyKey = null;
 
-    #[ORM\Column(type: Types::DECIMAL, precision: 10, scale: 2)]
+    #[ORM\Column(type: Types::BIGINT)]
     #[Groups(['payment:read'])]
-    private ?string $amount = null;
+    private ?int $amount = null;
 
     #[ORM\Column(length: 30)]
     #[Groups(['payment:read'])]
@@ -221,13 +222,17 @@ class PaymentLog
         return $this;
     }
 
-    public function getAmount(): ?string
+    public function getAmount(): ?int
     {
         return $this->amount;
     }
 
-    public function setAmount(string $amount): static
+    public function setAmount(int|string $amount): static
     {
+        $amount = XafAmount::parse($amount, 'paymentLog.amount');
+        if ($amount < 0) {
+            throw new \InvalidArgumentException('Le montant du paiement ne peut pas être négatif.');
+        }
         $this->amount = $amount;
         return $this;
     }

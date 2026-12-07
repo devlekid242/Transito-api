@@ -4,6 +4,7 @@ namespace App\Repository;
 
 use App\Entity\WalletTransaction;
 use App\Entity\Wallet;
+use App\Service\XafAmount;
 use DateTimeInterface;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
 use Doctrine\Persistence\ManagerRegistry;
@@ -22,7 +23,7 @@ class WalletTransactionRepository extends ServiceEntityRepository
      * Revenus de la plateforme issus des frais de service des réservations.
      * Les revenus no-show et les mouvements administratifs sont exclus.
      */
-    public function getPlatformEconomicRevenue(DateTimeInterface $startDate, DateTimeInterface $endDate): string
+    public function getPlatformEconomicRevenue(DateTimeInterface $startDate, DateTimeInterface $endDate): int
     {
         $result = $this->createQueryBuilder('wt')
             ->select('SUM(wt.amount) as total')
@@ -37,13 +38,13 @@ class WalletTransactionRepository extends ServiceEntityRepository
             ->getQuery()
             ->getSingleScalarResult();
 
-        return $result ?? '0.00';
+        return XafAmount::parse($result ?? 0, 'walletTransactions.platformRevenue');
     }
 
     /**
      * Total des commissions récoltées par la plateforme
      */
-    public function getPlatformRevenue(DateTimeInterface $startDate, DateTimeInterface $endDate): string
+    public function getPlatformRevenue(DateTimeInterface $startDate, DateTimeInterface $endDate): int
     {
         $result = $this->createQueryBuilder('wt')
             ->select('SUM(wt.amount) as total')
@@ -58,7 +59,7 @@ class WalletTransactionRepository extends ServiceEntityRepository
             ->getQuery()
             ->getSingleScalarResult();
 
-        return $result ?? '0.00';
+        return XafAmount::parse($result ?? 0, 'walletTransactions.platformRevenue');
     }
 
     /**
@@ -89,7 +90,7 @@ class WalletTransactionRepository extends ServiceEntityRepository
 
         foreach ($results as $row) {
             $labels[] = (string) $row['period'];
-            $revenueSeries[] = (float) ($row['revenue'] ?? 0);
+            $revenueSeries[] = XafAmount::parse($row['revenue'] ?? 0, 'walletTransactions.revenueSeries');
         }
 
         return [

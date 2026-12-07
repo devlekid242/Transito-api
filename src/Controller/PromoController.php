@@ -5,6 +5,7 @@ namespace App\Controller;
 use App\Entity\PromoCode;
 use App\Repository\PromoCodeRepository;
 use App\Service\AdminNotificationHelper;
+use App\Service\XafAmount;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -55,7 +56,7 @@ class PromoController extends AbstractController
             'valid' => true,
             'code' => $promo->getCode(),
             'discountType' => $promo->getDiscountType(),
-            'discountValue' => (float)$promo->getDiscountValue(),
+            'discountValue' => $promo->getDiscountValue(),
             'tripId' => $tripId,
         ]);
     }
@@ -104,8 +105,13 @@ class PromoController extends AbstractController
         $code = $request->query->get('code');
         $amount = $request->query->get('amount');
 
-        if (!$code || !is_numeric($amount)) {
+        if (!$code || $amount === null) {
             return $this->json(['message' => 'code et amount requis.'], JsonResponse::HTTP_BAD_REQUEST);
+        }
+        try {
+            $amount = XafAmount::parse((string) $amount, 'promo.baseAmount');
+        } catch (\InvalidArgumentException|\OverflowException $exception) {
+            return $this->json(['message' => $exception->getMessage()], JsonResponse::HTTP_BAD_REQUEST);
         }
 
         $promo = $this->promoRepository->findOneBy(['code' => strtoupper($code), 'isActive' => 1]);
@@ -113,20 +119,25 @@ class PromoController extends AbstractController
             return $this->json(['valid' => false, 'message' => 'Code promo invalide ou expiré.']);
         }
 
-        $amount = (float)$amount;
-        $discount = 0.0;
-
         if ($promo->getDiscountType() === 'percentage') {
-            $discount = ($amount * (float)$promo->getDiscountValue()) / 100.0;
+            $bps = $promo->getDiscountPercentBps();
+            if ($bps === null) {
+                throw new \LogicException('Le pourcentage du code promo est absent.');
+            }
+            $discount = XafAmount::multiplyDivide($amount, $bps, 10000, true);
         } else {
-            $discount = min($amount, (float)$promo->getDiscountValue());
+            $fixedAmount = $promo->getDiscountAmountXaf();
+            if ($fixedAmount === null) {
+                throw new \LogicException('Le montant fixe du code promo est absent.');
+            }
+            $discount = min($amount, $fixedAmount);
         }
 
         return $this->json([
             'valid' => true,
             'code' => $promo->getCode(),
-            'discount' => round($discount, 2),
-            'finalAmount' => round(max(0, $amount - $discount), 2),
+            'discount' => $discount,
+            'finalAmount' => XafAmount::subtract($amount, $discount),
         ]);
     }
 
@@ -151,7 +162,7 @@ class PromoController extends AbstractController
             'id' => $promo->getId(),
             'code' => $promo->getCode(),
             'discountType' => $promo->getDiscountType(),
-            'discountValue' => (float)$promo->getDiscountValue(),
+            'discountValue' => $promo->getDiscountValue(),
             'validFrom' => $promo->getValidFrom()?->format(\DateTimeInterface::ATOM),
             'validUntil' => $promo->getValidUntil()?->format(\DateTimeInterface::ATOM),
             'maxUses' => $promo->getMaxUses(),

@@ -347,7 +347,7 @@ class AdminUserController extends AbstractController
 
         foreach ($reservations as $reservation) {
             $status = strtolower($reservation->getPaymentStatus() ?? '');
-            $amount = (float) ($reservation->getTotalAmount() ?? 0);
+            $amount = $reservation->getTotalAmountXaf() ?? 0;
             $route = $reservation->getTrip() ? $reservation->getTrip()->getRoute() : 'Inconnue';
 
             if (in_array($status, ['paye'])) {
@@ -374,7 +374,7 @@ class AdminUserController extends AbstractController
         }
 
         // Calculate average ticket
-        $avgTicket = $totalReservations > 0 ? round($totalAmount / $totalReservations) : 0;
+        $avgTicket = $totalReservations > 0 ? (int) round($totalAmount / $totalReservations) : 0;
 
         // Find favorite route
         $favoriteRoute = '—';
@@ -388,8 +388,8 @@ class AdminUserController extends AbstractController
             'completed' => $completed,
             'cancelled' => $cancelled,
             'noShow' => $noShow,
-            'totalSpent' => (float) $totalSpent,
-            'avgTicket' => (float) $avgTicket,
+            'totalSpent' => $totalSpent,
+            'avgTicket' => $avgTicket,
             'favoriteRoute' => $favoriteRoute,
         ];
     }
@@ -425,7 +425,7 @@ class AdminUserController extends AbstractController
             'date' => $reservation->getCreatedAt()?->format('d/m/Y'),
             'departure' => $departureTime,
             'agency' => $agencyName,
-            'amount' => (float) $reservation->getTotalAmount(),
+            'amount' => $reservation->getTotalAmountXaf(),
             'seats' => 1, // Simplified - would need to check tickets
             'status' => $this->normalizeReservationStatus($reservation->getPaymentStatus()),
             'paymentMethod' => $reservation->getPaymentMethod(),
@@ -469,7 +469,7 @@ class AdminUserController extends AbstractController
     private function normalizeTransactionForProfile(PaymentLog $paymentLog): array
     {
         $reservation = $paymentLog->getReservation();
-        $amount = (float) $paymentLog->getAmount();
+        $amount = $paymentLog->getAmount();
 
         // Infer type from context
         $type = 'PAYMENT'; // Default to payment

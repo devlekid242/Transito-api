@@ -4,6 +4,7 @@ namespace App\Repository;
 
 use App\Entity\Agent;
 use App\Entity\Agency;
+use App\Service\XafAmount;
 use App\Entity\Ticket;
 use App\Entity\Trip;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
@@ -231,22 +232,25 @@ class TicketRepository extends ServiceEntityRepository
      * where passengers have NOT YET been validated as embarked/boarded.
      * 
      * @param Agency $agency The agency to calculate for
-     * @return float The total amount of unvalidated tickets
+     * @return int The total amount of unvalidated tickets
      */
-    public function getUnvalidatedTicketsAmountForAgency(Agency $agency): float
+    public function getUnvalidatedTicketsAmountForAgency(Agency $agency): int
     {
         $result = $this->createQueryBuilder('t')
-            ->select('SUM(r.totalAmount) as total')
+            ->select('SUM(t.ticketAmount) as total')
             ->join('t.reservation', 'r')
             ->join('r.trip', 'tr')
             ->where('tr.agency = :agency')
+            ->andWhere('r.paymentStatus = :paymentStatus')
+            ->andWhere('t.ticketAmount IS NOT NULL')
             ->andWhere('t.status = :status')
             ->setParameter('agency', $agency)
+            ->setParameter('paymentStatus', 'paye')
             ->setParameter('status', 'en_attente') // Not yet validated/boarded
             ->getQuery()
             ->getSingleScalarResult();
 
-        return (float) ($result ?? '0.00');
+        return XafAmount::parse($result ?? 0, 'tickets.unvalidatedAgency');
     }
 
     /**

@@ -3,6 +3,7 @@
 namespace App\Repository;
 
 use App\Entity\PaymentLog;
+use App\Service\XafAmount;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
 use Doctrine\Persistence\ManagerRegistry;
 
@@ -19,7 +20,7 @@ class PaymentLogRepository extends ServiceEntityRepository
     /**
      * Get total amount of pending refunds.
      */
-    public function getPendingRefundsAmount(): string
+    public function getPendingRefundsAmount(): int
     {
         $result = $this->createQueryBuilder('pl')
             ->select('SUM(pl.amount) as total')
@@ -28,7 +29,7 @@ class PaymentLogRepository extends ServiceEntityRepository
             ->getQuery()
             ->getSingleScalarResult();
         
-        return $result ?? '0.00';
+        return XafAmount::parse($result ?? 0, 'payments.pendingRefunds');
     }
 
     /**

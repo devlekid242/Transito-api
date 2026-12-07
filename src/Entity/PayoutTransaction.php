@@ -5,6 +5,7 @@ namespace App\Entity;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
 use App\Repository\PayoutTransactionRepository;
+use App\Service\XafAmount;
 
 /**
  * Trace un décaissement mobile money réel (Disbursement API MTN/Airtel)
@@ -58,8 +59,8 @@ class PayoutTransaction
     #[ORM\Column(length: 30)]
     private string $recipientMsisdn;
 
-    #[ORM\Column(type: Types::DECIMAL, precision: 10, scale: 2)]
-    private string $amount;
+    #[ORM\Column(type: Types::BIGINT)]
+    private int $amount;
 
     #[ORM\Column(length: 30)]
     private string $status = self::STATUS_PENDING;
@@ -106,8 +107,8 @@ class PayoutTransaction
     public function setOperator(string $operator): static { $this->operator = $operator; return $this; }
     public function getRecipientMsisdn(): string { return $this->recipientMsisdn; }
     public function setRecipientMsisdn(string $msisdn): static { $this->recipientMsisdn = $msisdn; return $this; }
-    public function getAmount(): string { return $this->amount; }
-    public function setAmount(string $amount): static { $this->amount = $amount; return $this; }
+    public function getAmount(): int { return $this->amount; }
+    public function setAmount(int|string $amount): static { $this->amount = XafAmount::parse($amount, 'payout.amount'); return $this; }
     public function getStatus(): string { return $this->status; }
     public function setStatus(string $status): static
     {

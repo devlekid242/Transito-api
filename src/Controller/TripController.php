@@ -412,7 +412,7 @@ class TripController extends AbstractController
             $result = $this->tripCancellationService->cancel($trip, $actor, $reason);
             // 👈 Notifier les admins de l'annulation du voyage
             $cancelledCount = $result['cancelledReservations'] ?? 0;
-            $refundedAmount = number_format((float)($result['refundedAmount'] ?? 0), 2, ',', ' ');
+            $refundedAmount = number_format((int)($result['refundedAmount'] ?? 0), 0, ',', ' ');
             $this->adminNotificationService->notifyEvent(
                 'Voyage annulé',
                 sprintf(
@@ -941,8 +941,8 @@ class TripController extends AbstractController
             'category' => $category,
             'maxSeats' => $trip->getBus()?->getCapacity() ?? 0,
             'availableSeats' => max(0, ($trip->getBus()?->getCapacity() ?? 0) - $trip->getSeatsReserved()),
-            'pricePerSeat' => (float)$trip->getPrice(),
-            'pricePerSeatAmount' => (string)$trip->getPrice(),
+            'pricePerSeat' => $trip->getPrice(),
+            'pricePerSeatAmount' => $trip->getPrice(),
             'agencyName' => $trip->getAgency()?->getName(),
             'agencyLogo' => $trip->getAgency()?->getLogoUrl(),
             'bus' => [

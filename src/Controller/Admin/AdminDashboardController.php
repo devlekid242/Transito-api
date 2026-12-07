@@ -25,6 +25,7 @@ use App\Repository\AgencyDocumentRepository;
 use App\Repository\WalletTransactionRepository;
 use App\Repository\RefundRequestRepository;
 use App\Repository\TicketRepository;
+use App\Service\XafAmount;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -172,7 +173,7 @@ class AdminDashboardController extends AbstractController
                 'id' => 'w_' . $withdrawal->getId(),
                 'type' => 'withdrawal',
                 'text' => 'Nouvelle demande de retrait',
-                'detail' => sprintf('Agence %s - %s FCFA', $withdrawal->getAgency()?->getName() ?? 'Inconnue', number_format((float) $withdrawal->getAmount(), 0, '', ' ')),
+                'detail' => sprintf('Agence %s - %s FCFA', $withdrawal->getAgency()?->getName() ?? 'Inconnue', number_format($withdrawal->getAmount(), 0, '', ' ')),
                 'time' => $withdrawal->getCreatedAt()?->format('H:i'),
                 'date' => $withdrawal->getCreatedAt()?->format('Y-m-d'),
                 'severity' => 'warning',
@@ -188,7 +189,7 @@ class AdminDashboardController extends AbstractController
                 'id' => 'r_' . $reservation->getId(),
                 'type' => 'reservation',
                 'text' => 'Nouvelle réservation',
-                'detail' => sprintf('Réservation #%d - %s FCFA', $reservation->getId(), number_format((float) $reservation->getTotalAmount(), 0, '', ' ')),
+                'detail' => sprintf('Réservation #%d - %s FCFA', $reservation->getId(), number_format($reservation->getTotalAmountXaf() ?? 0, 0, '', ' ')),
                 'time' => $reservation->getCreatedAt()?->format('H:i'),
                 'date' => $reservation->getCreatedAt()?->format('Y-m-d'),
                 'severity' => 'info',
@@ -240,7 +241,7 @@ class AdminDashboardController extends AbstractController
         $pendingWithdrawals = $this->withdrawalRepository->findBy(['status' => 'pending']);
         if (!empty($pendingWithdrawals)) {
             $totalAmount = array_reduce($pendingWithdrawals, function ($sum, $w) {
-                return $sum + (float) $w->getAmount();
+                return XafAmount::add($sum, $w->getAmount());
             }, 0);
 
             $alerts[] = [
@@ -258,7 +259,7 @@ class AdminDashboardController extends AbstractController
         $pendingRefunds = $this->paymentLogRepository->findBy(['status' => 'REFUND_PENDING']);
         if (!empty($pendingRefunds)) {
             $refundAmount = array_reduce($pendingRefunds, function ($sum, $pl) {
-                return $sum + (float) ($pl->getAmount() ?? 0);
+                return XafAmount::add($sum, $pl->getAmount() ?? 0);
             }, 0);
 
             $alerts[] = [
@@ -509,7 +510,7 @@ class AdminDashboardController extends AbstractController
             $data[] = [
                 'route' => $route['route'],
                 'bookings' => $route['reservationCount'],
-                'revenue' => (float) $route['totalAmount'],
+                'revenue' => XafAmount::parse($route['totalAmount'], 'dashboard.topRouteRevenue'),
                 'fillRate' => round((float) ($route['fillRate'] ?? 0), 1),
             ];
         }

@@ -252,7 +252,7 @@ class AgencyController extends AbstractController
             'category' => $trip->getBus()?->getCategory() && str_contains(strtolower($trip->getBus()->getCategory()), 'vip') ? 'VIP' : 'Classique',
             'maxSeats' => $capacity,
             'availableSeats' => max(0, $capacity - $reserved),
-            'pricePerSeat' => (float) $trip->getPrice(),
+            'pricePerSeat' => $trip->getPrice(),
             'status' => ucfirst($trip->getStatus()),
             'agencyName' => $trip->getAgency()?->getName(),
             'agencyLogo' => $trip->getAgency()?->getLogoUrl(),

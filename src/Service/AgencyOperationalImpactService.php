@@ -35,9 +35,9 @@ final class AgencyOperationalImpactService
         $tripRows = [];
         $paidReservations = 0;
         $pendingReservations = 0;
-        $paidAmount = '0.00';
+        $paidAmount = 0;
         $activeTickets = 0;
-        $platformFees = '0.00';
+        $platformFees = 0;
 
         foreach ($trips as $trip) {
             $reservations = $this->em->getRepository(Reservation::class)->createQueryBuilder('r')
@@ -47,7 +47,7 @@ final class AgencyOperationalImpactService
 
             $tripPaid = 0;
             $tripPending = 0;
-            $tripAmount = '0.00';
+            $tripAmount = 0;
             $tripTickets = 0;
 
             foreach ($reservations as $reservation) {
@@ -59,10 +59,9 @@ final class AgencyOperationalImpactService
                     if ($ticketAmount === null || $serviceFeeAmount === null) {
                         throw new \LogicException('Un snapshot XAF est requis pour calculer l’exposition financière.');
                     }
-                    $net = $ticketAmount . '.00';
-                    $tripAmount = bcadd($tripAmount, $net, 2);
-                    $paidAmount = bcadd($paidAmount, $net, 2);
-                    $platformFees = bcadd($platformFees, $serviceFeeAmount . '.00', 2);
+                    $tripAmount = XafAmount::add($tripAmount, $ticketAmount);
+                    $paidAmount = XafAmount::add($paidAmount, $ticketAmount);
+                    $platformFees = XafAmount::add($platformFees, $serviceFeeAmount);
                 } elseif ($reservation->getPaymentStatus() === 'en_attente') {
                     $tripPending++;
                     $pendingReservations++;

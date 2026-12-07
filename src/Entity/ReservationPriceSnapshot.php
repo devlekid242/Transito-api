@@ -8,15 +8,9 @@ use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
 
 #[ORM\Entity]
-#[ORM\Table(
-    name: 'reservation_price_snapshots',
-    uniqueConstraints: [
-        new ORM\UniqueConstraint(name: 'UNIQ_RES_PRICE_SNAPSHOT_VERSION', columns: ['reservation_id', 'version']),
-    ],
-    indexes: [
-        new ORM\Index(name: 'IDX_RES_PRICE_SNAPSHOT_TRIP', columns: ['trip_id']),
-    ],
-)]
+#[ORM\Table(name: 'reservation_price_snapshots')]
+#[ORM\Index(name: 'IDX_RES_PRICE_SNAPSHOT_TRIP', columns: ['trip_id'])]
+#[ORM\UniqueConstraint(name: 'UNIQ_RES_PRICE_SNAPSHOT_VERSION', columns: ['reservation_id', 'version'])]
 class ReservationPriceSnapshot
 {
     #[ORM\Id, ORM\GeneratedValue, ORM\Column]

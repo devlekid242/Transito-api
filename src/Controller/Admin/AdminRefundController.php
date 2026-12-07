@@ -20,6 +20,7 @@ use App\Repository\WalletTransactionRepository;
 use App\Service\DomainStateTransitionService;
 use App\Service\AuditLogger;
 use App\Service\WalletService;
+use App\Service\XafAmount;
 use App\Service\RescheduleService;
 use App\Service\AdminNotificationService;
 use App\Service\MobileMoney\PaymentProviderResolver;
@@ -147,7 +148,7 @@ class AdminRefundController extends AbstractController
             $wallet = $isLatePaymentRefund ? null : $this->walletRepository->findOneBy(['agency' => $agency]);
 
             // Check if agent has negative balance
-            $hasNegativeBalance = $wallet && (float) $wallet->getAvailableBalance() < 0;
+            $hasNegativeBalance = $wallet && $wallet->getAvailableBalance() < 0;
 
             // Check if standard refund is possible (sufficient funds)
             $canStandardRefund = $this->canProcessStandardRefund($refundRequest);
@@ -163,9 +164,9 @@ class AdminRefundController extends AbstractController
                 'bookingReference' => $reservation ? $reservation->getTransactionReference() : null,
                 'type' => $this->refundType($refundRequest),
                 'latePayment' => $latePayment,
-                'amount' => (float) $refundRequest->getRequestedAmount(),
+                'amount' => $refundRequest->getRequestedAmount(),
                 'netAmount' => $isLatePaymentRefund
-                    ? (float) $refundRequest->getRequestedAmount()
+                    ? $refundRequest->getRequestedAmount()
                     : $this->calculateNetRefundAmount($refundRequest),
                 'reason' => $refundRequest->getReason(),
                 'status' => $refundRequest->getStatus(),
@@ -178,8 +179,8 @@ class AdminRefundController extends AbstractController
                 'initiatedAt' => $refundRequest->getCreatedAt()?->format(\DateTimeInterface::ATOM),
                 'validatedAt' => $refundRequest->getProcessedAt()?->format(\DateTimeInterface::ATOM),
                 'hasNegativeBalance' => $hasNegativeBalance,
-                'agentAvailableBalance' => $wallet ? (float) $wallet->getAvailableBalance() : 0,
-                'agentReservedBalance' => $wallet ? (float) $wallet->getReservedBalance() : 0,
+                'agentAvailableBalance' => $wallet ? $wallet->getAvailableBalance() : 0,
+                'agentReservedBalance' => $wallet ? $wallet->getReservedBalance() : 0,
                 'canStandardRefund' => $isLatePaymentRefund ? false : $canStandardRefund,
             ];
         }
@@ -225,7 +226,7 @@ class AdminRefundController extends AbstractController
         $isLatePaymentRefund = $latePayment !== null;
         $wallet = $isLatePaymentRefund ? null : $this->walletRepository->findOneBy(['agency' => $agency]);
 
-        $hasNegativeBalance = $wallet && (float) $wallet->getAvailableBalance() < 0;
+        $hasNegativeBalance = $wallet && $wallet->getAvailableBalance() < 0;
         $canStandardRefund = !$isLatePaymentRefund && $this->canProcessStandardRefund($refundRequest);
 
         $data = [
@@ -238,8 +239,8 @@ class AdminRefundController extends AbstractController
                 'city' => $agency ? $agency->getCity() : null,
                 'phone' => $agency ? $agency->getPhone() : null,
                 'hasNegativeBalance' => $hasNegativeBalance,
-                'availableBalance' => $wallet ? (float) $wallet->getAvailableBalance() : 0,
-                'reservedBalance' => $wallet ? (float) $wallet->getReservedBalance() : 0,
+                'availableBalance' => $wallet ? $wallet->getAvailableBalance() : 0,
+                'reservedBalance' => $wallet ? $wallet->getReservedBalance() : 0,
             ],
             'client' => [
                 'id' => $user ? $user->getId() : null,
@@ -250,16 +251,16 @@ class AdminRefundController extends AbstractController
             'reservation' => [
                 'id' => $reservation ? $reservation->getId() : null,
                 'bookingReference' => $reservation ? $reservation->getTransactionReference() : null,
-                'totalAmount' => $reservation ? (float) $reservation->getTotalAmount() : 0,
+                'totalAmount' => $reservation?->getTotalAmountXaf() ?? 0,
                 'paymentStatus' => $reservation ? $reservation->getPaymentStatus() : null,
                 'createdAt' => $reservation ? $reservation->getCreatedAt()?->format(\DateTimeInterface::ATOM) : null,
             ],
             'refund' => [
-                'requestedAmount' => (float) $refundRequest->getRequestedAmount(),
+                'requestedAmount' => $refundRequest->getRequestedAmount(),
                 'netAmount' => $isLatePaymentRefund
-                    ? (float) $refundRequest->getRequestedAmount()
+                    ? $refundRequest->getRequestedAmount()
                     : $this->calculateNetRefundAmount($refundRequest),
-                'refundedAmount' => (float) $refundRequest->getRefundedAmount(),
+                'refundedAmount' => $refundRequest->getRefundedAmount(),
                 'reason' => $refundRequest->getReason(),
                 'status' => $refundRequest->getStatus(),
                 'adminNote' => $refundRequest->getAdminNote(),
@@ -317,7 +318,7 @@ class AdminRefundController extends AbstractController
                 'agentAvailableBalance' => $this->getAgentAvailableBalance($refundRequest),
                 'agentBlockedBalance' => $this->getAgentBlockedBalance($refundRequest),
                 'mobilisableBalance' => $this->getAgentAvailableBalance($refundRequest) + $this->getAgentBlockedBalance($refundRequest),
-                'refundAmount' => (float) $refundRequest->getRequestedAmount(),
+                'refundAmount' => $refundRequest->getRequestedAmount(),
             ], Response::HTTP_CONFLICT);
         }
 
@@ -339,12 +340,12 @@ class AdminRefundController extends AbstractController
                 'Remboursement traité',
                 sprintf(
                     'Un remboursement de %s FCFA a été traité avec succès pour la réservation #%d. Transaction: %s',
-                    number_format((float)$refundRequest->getRequestedAmount(), 2, ',', ' '),
+                    number_format($refundRequest->getRequestedAmount(), 0, ',', ' '),
                     $refundRequest->getReservation()?->getId(),
                     $result['transactionId'] ?? 'N/A'
                 ),
                 'REFUND_PROCESSED',
-                ['refundId' => $refundRequest->getId(), 'amount' => (float)$refundRequest->getRequestedAmount(), 'transactionId' => $result['transactionId']]
+                ['refundId' => $refundRequest->getId(), 'amount' => $refundRequest->getRequestedAmount(), 'transactionId' => $result['transactionId']]
             );
 
             // Mettre à jour le badge de remboursements en attente
@@ -407,21 +408,21 @@ class AdminRefundController extends AbstractController
             $this->em->flush();
 
             $wallet = $this->walletRepository->findOneBy(['agency' => $refundRequest->getAgency()]);
-            $hasNegativeBalance = $wallet && (float) $wallet->getAvailableBalance() < 0;
+            $hasNegativeBalance = $wallet && $wallet->getAvailableBalance() < 0;
 
             // 👈 Notifier les admins du remboursement forcé
             $this->adminNotificationService->notifyEvent(
                 'Remboursement forcé traité',
                 sprintf(
                     '⚠️ Un remboursement forcé de %s FCFA a été traité pour la réservation #%d. Agence: %s. Transaction: %s. Solde: %s FCFA',
-                    number_format((float)$refundRequest->getRequestedAmount(), 2, ',', ' '),
+                    number_format($refundRequest->getRequestedAmount(), 0, ',', ' '),
                     $refundRequest->getReservation()?->getId(),
                     $refundRequest->getAgency()?->getName() ?? 'N/A',
                     $result['transactionId'] ?? 'N/A',
-                    number_format((float)$result['newBalance'], 2, ',', ' ')
+                    number_format($result['newBalance'], 0, ',', ' ')
                 ),
                 'REFUND_FORCED',
-                ['refundId' => $refundRequest->getId(), 'amount' => (float)$refundRequest->getRequestedAmount(), 'transactionId' => $result['transactionId'], 'force' => true]
+                ['refundId' => $refundRequest->getId(), 'amount' => $refundRequest->getRequestedAmount(), 'transactionId' => $result['transactionId'], 'force' => true]
             );
 
             // Mettre à jour le badge de remboursements en attente
@@ -841,10 +842,10 @@ class AdminRefundController extends AbstractController
             'sublabel' => sprintf(
                 '%s — %s XAF',
                 $r->getUser()?->getFullName() ?? 'Client inconnu',
-                number_format((float) $r->getTotalAmount(), 0, ',', ' ')
+                number_format($r->getTotalAmountXaf() ?? 0, 0, ',', ' ')
             ),
             'userId' => $r->getUser()?->getId(),
-            'totalAmount' => (float) $r->getTotalAmount(),
+            'totalAmount' => $r->getTotalAmountXaf(),
             'paymentStatus' => $r->getPaymentStatus(),
         ], $reservations);
 
@@ -903,8 +904,8 @@ class AdminRefundController extends AbstractController
         // demandé — sinon ce flag pouvait dire "standard possible" alors que
         // le traitement standard échouait ensuite (ou inversement).
         $netAmount = $this->calculateNetRefundAmount($refundRequest);
-        $availableBalance = (float) $wallet->getAvailableBalance();
-        $blockedBalance = (float) $wallet->getBlockedBalance();
+        $availableBalance = $wallet->getAvailableBalance();
+        $blockedBalance = $wallet->getBlockedBalance();
 
         // A reschedule refund is backed by the price adjustment held in the
         // agency's blocked balance. It must not mobilize unrelated available
@@ -915,41 +916,41 @@ class AdminRefundController extends AbstractController
 
         // Un remboursement avant embarquement débite d'abord le solde bloqué,
         // puis le disponible. La solvabilité doit donc considérer les deux.
-        return ($availableBalance + $blockedBalance) >= $netAmount;
+        return XafAmount::add($availableBalance, $blockedBalance) >= $netAmount;
     }
 
     /**
      * Get agent's available balance for a refund request
      */
-    private function getAgentAvailableBalance(RefundRequest $refundRequest): float
+    private function getAgentAvailableBalance(RefundRequest $refundRequest): int
     {
         $agency = $refundRequest->getAgency();
         if (!$agency) {
-            return 0.0;
+            return 0;
         }
 
         $wallet = $this->walletRepository->findOneBy(['agency' => $agency]);
-        return $wallet ? (float) $wallet->getAvailableBalance() : 0.0;
+        return $wallet ? $wallet->getAvailableBalance() : 0;
     }
 
     /**
      * Calculate net refund amount (amount minus platform fee if applicable)
      */
-    private function getAgentBlockedBalance(RefundRequest $refundRequest): float
+    private function getAgentBlockedBalance(RefundRequest $refundRequest): int
     {
         $agency = $refundRequest->getAgency();
         if (!$agency) {
-            return 0.0;
+            return 0;
         }
 
         $wallet = $this->walletRepository->findOneBy(['agency' => $agency]);
-        return $wallet ? (float) $wallet->getBlockedBalance() : 0.0;
+        return $wallet ? $wallet->getBlockedBalance() : 0;
     }
 
     /**
      * Calculate net refund amount (amount minus platform fee if applicable)
      */
-    private function calculateNetRefundAmount(RefundRequest $refundRequest): string
+    private function calculateNetRefundAmount(RefundRequest $refundRequest): int
     {
         $reservation = $refundRequest->getReservation();
         if (!$reservation) {
@@ -1051,8 +1052,8 @@ class AdminRefundController extends AbstractController
             if (!$isForced) {
                 $available = $wallet->getAvailableBalance();
                 $blocked = $wallet->getBlockedBalance();
-                $totalRefundable = bcadd($available, $blocked, 2);
-                if (bccomp($totalRefundable, $netAmount, 2) < 0) {
+                $totalRefundable = XafAmount::add($available, $blocked);
+                if ($totalRefundable < $netAmount) {
                     throw new \RuntimeException(sprintf(
                         'Fonds insuffisants pour le remboursement standard. Fonds mobilisables: %s XAF, Montant requis: %s XAF',
                         $totalRefundable,
@@ -1073,12 +1074,12 @@ class AdminRefundController extends AbstractController
                     throw new \RuntimeException('Le report associé n’est plus en attente de remboursement.');
                 }
                 $difference = $reschedule->getDifference();
-                if (bccomp($difference, '0.00', 2) >= 0) {
+                if ($difference >= 0) {
                     throw new \RuntimeException('Le report associé ne nécessite pas de remboursement.');
                 }
-                $expected = bcsub('0.00', $difference, 2);
-                if (bccomp($expected, (string) $refundRequest->getRequestedAmount(), 2) !== 0
-                    || (int) $refundRequest->getRefundAmount() !== (int) $expected) {
+                $expected = XafAmount::subtract(0, $difference);
+                if ($expected !== $refundRequest->getRequestedAmount()
+                    || $refundRequest->getRefundAmount() !== $expected) {
                     throw new \RuntimeException('Le montant du remboursement de report ne correspond pas à la différence de prix.');
                 }
                 $tx = $this->rescheduleService->finalize($reschedule);
@@ -1086,9 +1087,8 @@ class AdminRefundController extends AbstractController
                     throw new \RuntimeException('Impossible de débiter la différence de report.');
                 }
             } else {
-                // Standard reservation refund. $allowNegative = $isForced allows
-                // the forced workflow to represent an actual agency debt.
-                $tx = $this->walletService->debitForRefund($reservation, $reason, $isForced);
+                // Forced approval does not permit a negative wallet balance.
+                $tx = $this->walletService->debitForRefund($reservation, $reason);
 
                 if (!$tx) {
                     throw new \RuntimeException('Aucun crédit trouvé pour cette réservation — impossible de déterminer le montant à rembourser.');
@@ -1117,7 +1117,7 @@ class AdminRefundController extends AbstractController
                 $paymentLog->setOperator($this->providerResolver->tryResolve($reservation->getPaymentMethod())?->value ?? 'N/A');
                 $paymentLog->setReference(\App\Service\MobileMoney\Uuid4Generator::generate());
             }
-            $paymentLog->setAmount((string) $tx->getAmount());
+            $paymentLog->setAmount($tx->getAmount());
             $paymentLog->setStatus($isForced ? 'REFUNDED_FORCE' : 'REFUNDED_COMPLETED');
             $paymentLog->setRawResponse(json_encode([
                 'type' => 'refund_processed',
@@ -1252,7 +1252,7 @@ class AdminRefundController extends AbstractController
             $data[] = [
                 'id' => $reservation->getId(),
                 'bookingReference' => $reservation->getTransactionReference(),
-                'totalAmount' => (float) $reservation->getTotalAmount(),
+                'totalAmount' => $reservation->getTotalAmountXaf(),
                 'paymentStatus' => $reservation->getPaymentStatus(),
                 'clientName' => $user ? $user->getFullName() : 'Inconnu',
                 'agencyName' => $agency ? $agency->getName() : 'Inconnue',
@@ -1331,7 +1331,7 @@ class AdminRefundController extends AbstractController
 
         return [
             'providerReference' => $paymentLog->getProviderReference(),
-            'amount' => (string) $paymentLog->getAmount(),
+            'amount' => $paymentLog->getAmount(),
             'payerPhone' => $paymentLog->getUser()?->getPhoneNumber()
                 ?? $refundRequest->getRequestedBy()?->getPhoneNumber(),
             'paidAt' => $paidAt?->format(\DateTimeInterface::ATOM),

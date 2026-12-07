@@ -48,8 +48,9 @@ class PayoutService
      * À appeler APRÈS le commit de la transaction qui a débité le wallet
      * (dans AdminRefundController::processRefund / AdminWithdrawalController::doApprove).
      */
-    public function payoutForRefund(RefundRequest $refundRequest, string $operator, string $msisdn, string $amount): PayoutTransaction
+    public function payoutForRefund(RefundRequest $refundRequest, string $operator, string $msisdn, int|string $amount): PayoutTransaction
     {
+        $amount = XafAmount::parse($amount, 'payout.refundAmount');
         $connection = $this->em->getConnection();
         $connection->beginTransaction();
 
@@ -242,8 +243,9 @@ class PayoutService
         }
     }
 
-    public function payoutForWithdrawal(WithdrawalRequest $withdrawal, string $operator, string $msisdn, string $amount): PayoutTransaction
+    public function payoutForWithdrawal(WithdrawalRequest $withdrawal, string $operator, string $msisdn, int|string $amount): PayoutTransaction
     {
+        $amount = XafAmount::parse($amount, 'payout.withdrawalAmount');
         $payout = new PayoutTransaction();
         $payout->setPurpose(PayoutTransaction::PURPOSE_WITHDRAWAL)
             ->setWithdrawalRequest($withdrawal)
@@ -288,7 +290,7 @@ class PayoutService
             $gateway = $this->gatewayFactory->get($payout->getOperator());
             $gateway->transfer(
                 referenceId: $payout->getReference(),
-                amount: $payout->getAmount(),
+                amount: XafAmount::providerAmount($payout->getAmount()),
                 msisdn: $payout->getRecipientMsisdn(),
                 externalId: $payout->getReference(),
                 payerMessage: MobileMoneyTextSanitizer::sanitize(
@@ -438,7 +440,7 @@ class PayoutService
         $fee = $rescheduleRefund
             ? $this->rescheduleRefundDisbursementFee($payout->getAmount())
             : $this->momoFeeService->disbursementFee($payout->getOperator(), $payout->getAmount());
-        if (bccomp($fee, '0.00', 2) <= 0) {
+        if ($fee <= 0) {
             return;
         }
 
@@ -450,28 +452,19 @@ class PayoutService
         $this->em->flush();
     }
 
-    private function rescheduleRefundDisbursementFee(string $amount): string
+    private function rescheduleRefundDisbursementFee(int $amount): int
     {
-        if (!preg_match('/^(\d+)(?:\.00)?$/', trim($amount), $matches)) {
-            throw new \InvalidArgumentException('Le remboursement de report doit être un montant entier XAF.');
+        if ($amount < 0) {
+            throw new \InvalidArgumentException('Le remboursement de report ne peut pas être négatif.');
         }
-        $digits = ltrim($matches[1], '0');
-        $digits = $digits === '' ? '0' : $digits;
-        $max = (string) PHP_INT_MAX;
-        if (strlen($digits) > strlen($max) || (strlen($digits) === strlen($max) && strcmp($digits, $max) > 0)) {
-            throw new \OverflowException('Le montant du remboursement dépasse la capacité de calcul XAF.');
-        }
-        $amountXaf = (int) $digits;
-        $feeXaf = intdiv($amountXaf, 100) + ($amountXaf % 100 === 0 ? 0 : 1);
-
-        return $feeXaf . '.00';
+        return XafAmount::multiplyDivide($amount, 1, 100, true);
     }
 
     private function newRefundAttempt(
         RefundRequest $refundRequest,
         string $operator,
         string $msisdn,
-        string $amount,
+        int $amount,
     ): PayoutTransaction {
         return (new PayoutTransaction())
             ->setPurpose(PayoutTransaction::PURPOSE_REFUND)

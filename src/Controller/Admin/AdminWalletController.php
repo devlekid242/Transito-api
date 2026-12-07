@@ -15,6 +15,7 @@ use App\Repository\WalletRepository;
 use App\Repository\WalletTransactionRepository;
 use App\Repository\WithdrawalRequestRepository;
 use App\Service\WalletService;
+use App\Service\XafAmount;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -85,7 +86,7 @@ class AdminWalletController extends AbstractController
         }
 
         // Calculate total blocked balance across all wallets
-        $totalBlockedBalance = (float) $this->walletRepository->getTotalBlockedBalance();
+        $totalBlockedBalance = XafAmount::parse($this->walletRepository->getTotalBlockedBalance(), 'wallet.totalBlocked');
 
         // Calculate totals
         $totalAvailable = array_sum(array_column($walletsWithSummary, 'available'));
@@ -132,11 +133,11 @@ class AdminWalletController extends AbstractController
         $platformWallet = $this->walletRepository->findOneBy(['type' => Wallet::TYPE_PLATFORM]);
         $platform = $platformWallet ? [
             'id' => $platformWallet->getId(),
-            'available' => (float) $platformWallet->getAvailableBalance(),
-            'reserved' => (float) $platformWallet->getReservedBalance(),
-            'blocked' => (float) $platformWallet->getBlockedBalance(),
-            'total' => (float) $platformWallet->getTotalBalance(),
-            'totalEarned' => (float) $platformWallet->getTotalEarned(),
+            'available' => $platformWallet->getAvailableBalance(),
+            'reserved' => $platformWallet->getReservedBalance(),
+            'blocked' => $platformWallet->getBlockedBalance(),
+            'total' => $platformWallet->getTotalBalance(),
+            'totalEarned' => $platformWallet->getTotalEarned(),
             'lastTransaction' => $this->getLastTransactionDate($platformWallet),
         ] : null; 
 
@@ -198,14 +199,14 @@ class AdminWalletController extends AbstractController
         );
 
         // Calculate KPIs
-        $totalIn = 0.0;
-        $totalOut = 0.0;
-        $agencyRevenue = 0.0;
-        $platformCommission = 0.0;
-        $refundTotal = 0.0;
+        $totalIn = 0;
+        $totalOut = 0;
+        $agencyRevenue = 0;
+        $platformCommission = 0;
+        $refundTotal = 0;
 
         foreach ($transactions as $tx) {
-            $amount = (float) $tx->getAmount();
+            $amount = $tx->getAmount() ?? 0;
             if ($tx->getType() === WalletTransaction::TYPE_CREDIT) {
                 $totalIn += $amount;
                 if ($tx->getSource() === WalletTransaction::SOURCE_RESERVATION_PAYMENT) {
@@ -230,8 +231,8 @@ class AdminWalletController extends AbstractController
                 'type' => $tx->getType(),
                 'source' => $tx->getSource(),
                 'label' => $tx->getDescription() ?? $tx->getSource(),
-                'amount' => (float) $tx->getAmount(),
-                'balanceAfter' => (float) $tx->getBalanceAfter(),
+                'amount' => $tx->getAmount(),
+                'balanceAfter' => $tx->getBalanceAfter(),
                 'date' => $tx->getCreatedAt()?->format(\DateTimeInterface::ATOM),
                 'adminId' => $tx->getAdmin()?->getId(),
                 'adminName' => $tx->getAdmin()?->getFullName(),
@@ -244,7 +245,7 @@ class AdminWalletController extends AbstractController
         foreach ($withdrawals as $withdrawal) {
             $formattedWithdrawals[] = [
                 'id' => $withdrawal->getId(),
-                'amount' => (float) $withdrawal->getAmount(),
+                'amount' => $withdrawal->getAmount(),
                 'method' => $withdrawal->getMethod(),
                 'status' => $withdrawal->getStatus(),
                 'notes' => $withdrawal->getNotes(),
@@ -262,10 +263,10 @@ class AdminWalletController extends AbstractController
                     'id' => $wallet->getId(),
                     'agencyId' => $agency->getId(),
                     'agency' => $agency->getName(),
-                    'available' => (float) $wallet->getAvailableBalance(),
-                    'reserved' => (float) $wallet->getReservedBalance(),
+                    'available' => $wallet->getAvailableBalance(),
+                    'reserved' => $wallet->getReservedBalance(),
                     'blocked' => $blockedBalance,
-                    'total' => (float) $wallet->getTotalBalance(),
+                    'total' => $wallet->getTotalBalance(),
                     'frozen' => $wallet->isFrozen(),
                     'frozenAt' => $wallet->getFrozenAt()?->format(\DateTimeInterface::ATOM),
                     'frozenByAdminId' => $wallet->getFrozenByAdmin()?->getId(),
@@ -279,7 +280,7 @@ class AdminWalletController extends AbstractController
                     'agencyRevenue' => $agencyRevenue,
                     'platformCommission' => $platformCommission,
                     'refundTotal' => $refundTotal,
-                    'netBalance' => (float) $wallet->getTotalBalance(),
+                    'netBalance' => $wallet->getTotalBalance(),
                     'transactionCount' => count($transactions),
                     'withdrawalCount' => count($withdrawals),
                     'blockedBalance' => $blockedBalance,
@@ -309,7 +310,11 @@ class AdminWalletController extends AbstractController
         }
 
         $data = json_decode($request->getContent(), true) ?? [];
-        $amount = $data['amount'] ?? 0;
+        try {
+            $amount = XafAmount::parse($data['amount'] ?? null, 'wallet.creditAmount');
+        } catch (\InvalidArgumentException|\OverflowException $exception) {
+            return new JsonResponse(['message' => $exception->getMessage()], Response::HTTP_BAD_REQUEST);
+        }
         $reason = $data['reason'] ?? '';
 
         if (!$reason) {
@@ -326,16 +331,16 @@ class AdminWalletController extends AbstractController
 
             return new JsonResponse([
                 'success' => true,
-                'message' => sprintf('%.2f XAF crédités avec succès sur le portefeuille.', $amount),
+                'message' => sprintf('%d XAF crédités avec succès sur le portefeuille.', $amount),
                 'walletId' => $wallet->getId(),
-                'newBalance' => (float) $wallet->getAvailableBalance(),
+                'newBalance' => $wallet->getAvailableBalance(),
                 'transactionId' => $tx->getId(),
                 'transaction' => [
                     'id' => $tx->getId(),
                     'type' => $tx->getType(),
                     'source' => $tx->getSource(),
-                    'amount' => (float) $tx->getAmount(),
-                    'balanceAfter' => (float) $tx->getBalanceAfter(),
+                    'amount' => $tx->getAmount(),
+                    'balanceAfter' => $tx->getBalanceAfter(),
                     'date' => $tx->getCreatedAt()?->format(\DateTimeInterface::ATOM),
                     'adminId' => $currentAdmin->getId(),
                     'adminName' => $currentAdmin->getFullName(),
@@ -365,7 +370,11 @@ class AdminWalletController extends AbstractController
         }
 
         $data = json_decode($request->getContent(), true) ?? [];
-        $amount = $data['amount'] ?? 0;
+        try {
+            $amount = XafAmount::parse($data['amount'] ?? null, 'wallet.debitAmount');
+        } catch (\InvalidArgumentException|\OverflowException $exception) {
+            return new JsonResponse(['message' => $exception->getMessage()], Response::HTTP_BAD_REQUEST);
+        }
         $reason = $data['reason'] ?? '';
 
         if (!$reason) {
@@ -382,16 +391,16 @@ class AdminWalletController extends AbstractController
 
             return new JsonResponse([
                 'success' => true,
-                'message' => sprintf('%.2f XAF débités avec succès du portefeuille.', $amount),
+                'message' => sprintf('%d XAF débités avec succès du portefeuille.', $amount),
                 'walletId' => $wallet->getId(),
-                'newBalance' => (float) $wallet->getAvailableBalance(),
+                'newBalance' => $wallet->getAvailableBalance(),
                 'transactionId' => $tx->getId(),
                 'transaction' => [
                     'id' => $tx->getId(),
                     'type' => $tx->getType(),
                     'source' => $tx->getSource(),
-                    'amount' => (float) $tx->getAmount(),
-                    'balanceAfter' => (float) $tx->getBalanceAfter(),
+                    'amount' => $tx->getAmount(),
+                    'balanceAfter' => $tx->getBalanceAfter(),
                     'date' => $tx->getCreatedAt()?->format(\DateTimeInterface::ATOM),
                     'adminId' => $currentAdmin->getId(),
                     'adminName' => $currentAdmin->getFullName(),
@@ -544,18 +553,18 @@ class AdminWalletController extends AbstractController
     /**
      * Helper: Calculate remaining balance after a specific withdrawal
      */
-    private function calculateRemainingBalanceAfterWithdrawal($withdrawal): float
+    private function calculateRemainingBalanceAfterWithdrawal($withdrawal): int
     {
         $wallet = $withdrawal->getAgency() ? $this->walletRepository->findOneBy(['agency' => $withdrawal->getAgency()]) : null;
         if (!$wallet) {
-            return 0.0;
+            return 0;
         }
 
-        $available = (float) $wallet->getAvailableBalance();
-        $reserved = (float) $wallet->getReservedBalance();
-        $withdrawalAmount = (float) $withdrawal->getAmount();
+        $available = $wallet->getAvailableBalance();
+        $reserved = $wallet->getReservedBalance();
+        $withdrawalAmount = $withdrawal->getAmount();
 
         // Total available = available + reserved - withdrawal (since it's reserved)
-        return round($available + $reserved - $withdrawalAmount, 2);
+        return XafAmount::subtract(XafAmount::add($available, $reserved), $withdrawalAmount);
     }
 }

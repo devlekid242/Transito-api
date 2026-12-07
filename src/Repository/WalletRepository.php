@@ -3,6 +3,7 @@
 namespace App\Repository;
 
 use App\Entity\Wallet;
+use App\Service\XafAmount;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
 use Doctrine\Persistence\ManagerRegistry;
 
@@ -19,33 +20,33 @@ class WalletRepository extends ServiceEntityRepository
     /**
      * Get total reserved balance across all wallets.
      */
-    public function getTotalReservedBalance(): string
+    public function getTotalReservedBalance(): int
     {
         $result = $this->createQueryBuilder('w')
             ->select('SUM(w.reservedBalance) as total')
             ->getQuery()
             ->getSingleScalarResult();
 
-        return $result ?? '0.00';
+        return XafAmount::parse($result ?? 0, 'wallets.totalReserved');
     }
 
     /** 
      * Get total balance across all wallets (available + reserved + blocked).
      */
-    public function getTotalBalance(): string
+    public function getTotalBalance(): int
     {
         $result = $this->createQueryBuilder('w')
             ->select('SUM(w.reservedBalance + w.availableBalance + w.blockedBalance) as total')
             ->getQuery()
             ->getSingleScalarResult();
 
-        return $result ?? '0.00';
+        return XafAmount::parse($result ?? 0, 'wallets.total');
     }
 
     /**
      * Get total available balance across all agency wallets.
      */
-    public function getTotalAvailableBalance(): string
+    public function getTotalAvailableBalance(): int
     {
         $result = $this->createQueryBuilder('w')
             ->select('SUM(w.availableBalance) as total')
@@ -54,7 +55,7 @@ class WalletRepository extends ServiceEntityRepository
             ->getQuery()
             ->getSingleScalarResult();
 
-        return $result ?? '0.00';
+        return XafAmount::parse($result ?? 0, 'wallets.totalAvailable');
     }
 
 
@@ -70,25 +71,25 @@ class WalletRepository extends ServiceEntityRepository
 
         if (!$row) {
             return [
-                'id' => null, 'available' => '0.00', 'blocked' => '0.00',
-                'reserved' => '0.00', 'earned' => '0.00', 'withdrawn' => '0.00',
+                'id' => null, 'available' => 0, 'blocked' => 0,
+                'reserved' => 0, 'earned' => 0, 'withdrawn' => 0,
             ];
         }
 
         return [
             'id' => $row['id'],
-            'available' => (string) ($row['available'] ?? '0.00'),
-            'blocked' => (string) ($row['blocked'] ?? '0.00'),
-            'reserved' => (string) ($row['reserved'] ?? '0.00'),
-            'earned' => (string) ($row['earned'] ?? '0.00'),
-            'withdrawn' => (string) ($row['withdrawn'] ?? '0.00'),
+            'available' => XafAmount::parse($row['available'] ?? 0, 'platformWallet.available'),
+            'blocked' => XafAmount::parse($row['blocked'] ?? 0, 'platformWallet.blocked'),
+            'reserved' => XafAmount::parse($row['reserved'] ?? 0, 'platformWallet.reserved'),
+            'earned' => XafAmount::parse($row['earned'] ?? 0, 'platformWallet.earned'),
+            'withdrawn' => XafAmount::parse($row['withdrawn'] ?? 0, 'platformWallet.withdrawn'),
         ];
     }
 
     /**
      * Find agencies with low available balance.
      */
-    public function findAgenciesWithLowBalance(float $threshold): array
+    public function findAgenciesWithLowBalance(int $threshold): array
     {
         return $this->createQueryBuilder('w')
             ->select('w', 'a')
@@ -104,7 +105,7 @@ class WalletRepository extends ServiceEntityRepository
     /**
      * Get total blocked balance across all agency wallets.
      */
-    public function getTotalBlockedBalance(): string
+    public function getTotalBlockedBalance(): int
     {
         $result = $this->createQueryBuilder('w')
             ->select('SUM(w.blockedBalance) as total')
@@ -113,7 +114,7 @@ class WalletRepository extends ServiceEntityRepository
             ->getQuery()
             ->getSingleScalarResult();
 
-        return $result ?? '0.00';
+        return XafAmount::parse($result ?? 0, 'wallets.totalBlocked');
     }
 
     /**
@@ -145,14 +146,14 @@ class WalletRepository extends ServiceEntityRepository
                 $result[] = [
                     'wallet' => $wallet,
                     'agency' => $agency,
-                    'available' => (float) $wallet->getAvailableBalance(),
-                    'reserved' => (float) $wallet->getReservedBalance(),
-                    'blocked' => (float) $wallet->getBlockedBalance(),
-                    'total' => (float) $wallet->getTotalBalance(),
-                    'totalEarned' => (float) $wallet->getTotalEarned(),
-                    'totalWithdrawn' => (float) $wallet->getTotalWithdrawn(),
+                    'available' => $wallet->getAvailableBalance(),
+                    'reserved' => $wallet->getReservedBalance(),
+                    'blocked' => $wallet->getBlockedBalance(),
+                    'total' => $wallet->getTotalBalance(),
+                    'totalEarned' => $wallet->getTotalEarned(),
+                    'totalWithdrawn' => $wallet->getTotalWithdrawn(),
                     'frozen' => $wallet->isFrozen(),
-                    'pendingWithdrawals' => (float) $pendingWithdrawalsAmount,
+                    'pendingWithdrawals' => $pendingWithdrawalsAmount,
                     'pendingRefunds' => $pendingRefunds,
                     'unvalidatedTickets' => $unvalidatedTickets,
                 ];
