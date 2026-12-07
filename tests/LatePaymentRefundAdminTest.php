@@ -90,7 +90,7 @@ final class LatePaymentRefundAdminTest extends TestCase
         self::assertSame('REFUNDED', $refund->getPaymentLog()?->getStatus());
         self::assertSame('refund-ref-42', $refund->getRefundProviderReference());
         self::assertSame('2026-10-20T12:00:00+00:00', $refund->getRefundProviderPaidAt()?->format(\DateTimeInterface::ATOM));
-        self::assertSame('2500.00', $refund->getRefundedAmount());
+        self::assertSame(2500, $refund->getRefundedAmount());
         self::assertCount(2, $persisted);
         self::assertContainsOnlyInstancesOf(RefundRequest::class, [$persisted[0]]);
         self::assertInstanceOf(PaymentLog::class, $persisted[1]);
@@ -196,7 +196,7 @@ final class LatePaymentRefundAdminTest extends TestCase
         $details = $detailsMethod->invoke($controller, $lateRefund);
         self::assertSame([
             'providerReference' => 'payment-ref-42',
-            'amount' => '2500.00',
+            'amount' => 2500,
             'payerPhone' => 'payer-number',
             'paidAt' => $lateRefund->getPaymentLog()?->getProviderPaidAt()?->format(\DateTimeInterface::ATOM),
             'reservationExpiredAt' => $lateRefund->getPaymentLog()?->getReservationExpiredAt()?->format(\DateTimeInterface::ATOM),
@@ -206,7 +206,7 @@ final class LatePaymentRefundAdminTest extends TestCase
         self::assertIsFloat($details['ageHours']);
     }
 
-    public function testPendingLateRefundTotalIsReturnedAsExactDecimalString(): void
+    public function testPendingLateRefundTotalIsReturnedAsIntegerXaf(): void
     {
         $repository = $this->getMockBuilder(RefundRequestRepository::class)
             ->disableOriginalConstructor()
@@ -234,9 +234,9 @@ final class LatePaymentRefundAdminTest extends TestCase
                 return $queryBuilder;
             });
         $queryBuilder->method('getQuery')->willReturn($query);
-        $query->expects(self::once())->method('getSingleScalarResult')->willReturn('1750.35');
+        $query->expects(self::once())->method('getSingleScalarResult')->willReturn('1750.00');
 
-        self::assertSame('1750.35', $repository->getPendingLateRefundsAmount());
+        self::assertSame(1750, $repository->getPendingLateRefundsAmount());
         self::assertSame([
             'status' => RefundRequest::STATUS_PENDING,
             'latePaymentRefund' => true,

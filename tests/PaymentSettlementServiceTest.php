@@ -6,6 +6,7 @@ namespace App\Tests;
 
 use App\Entity\Agency;
 use App\Entity\AuditLog;
+use App\Entity\Bus;
 use App\Entity\PaymentLog;
 use App\Entity\PaymentIntent;
 use App\Entity\RefundRequest;
@@ -36,6 +37,7 @@ use App\Service\MobileMoney\MobileMoneyStatus;
 use App\Service\NotificationBroadcastService;
 use App\Service\PaymentSettlementService;
 use App\Service\PricingService;
+use App\Service\PricingSettingsService;
 use App\Service\RescheduleService;
 use App\Service\WalletService;
 use App\Controller\PaymentController;
@@ -176,7 +178,7 @@ final class PaymentSettlementServiceTest extends TestCase
         self::assertCount(1, $harness['refundRequests']);
         self::assertSame(RefundRequest::STATUS_PENDING, $harness['refundRequests'][0]->getStatus());
         self::assertSame('REFUND_PENDING', $harness['refundRequests'][0]->getPaymentLog()->getStatus());
-        self::assertSame('750.00', $harness['refundRequests'][0]->getRequestedAmount());
+        self::assertSame(750, $harness['refundRequests'][0]->getRequestedAmount());
     }
 
     public function testAdminCancellationOfUnpaidReservationDoesNotCreateRefund(): void
@@ -213,6 +215,7 @@ final class PaymentSettlementServiceTest extends TestCase
         $userRepository = $this->createMock(UserRepository::class);
         $userRepository->method('find')->with(7)->willReturn($user);
         $tripRepository = $this->createMock(TripRepository::class);
+        $trip->setPrice(700)->setBus((new Bus())->setCapacity(20));
         $tripRepository->method('find')->with(9)->willReturn($trip);
         $paymentLogRepository = $this->createMock(PaymentLogRepository::class);
         $paymentLogRepository->expects(self::never())->method('find');
@@ -404,6 +407,8 @@ final class PaymentSettlementServiceTest extends TestCase
             new \App\Service\MobileMoney\PaymentProviderResolver(),
             $harness['service'],
             $auditLogger,
+            new PricingService(),
+            $this->createPricingSettingsService(),
         );
         $container = new ContainerBuilder();
         $container->set('serializer', $serializer);
@@ -414,6 +419,22 @@ final class PaymentSettlementServiceTest extends TestCase
         $controller->setContainer($container);
 
         return $controller;
+    }
+
+    private function createPricingSettingsService(): PricingSettingsService
+    {
+        $systemSettingRepository = $this->createMock(\App\Repository\SystemSettingRepository::class);
+        $systemSettingRepository->method('findOrCreateSystemSetting')->willReturn(
+            (new \App\Entity\SystemSetting())->setData([
+                'serviceFee' => 500,
+                'gatewayRateBps' => 400,
+            ]),
+        );
+
+        return new PricingSettingsService(
+            $systemSettingRepository,
+            $this->createMock(\Psr\Log\LoggerInterface::class),
+        );
     }
 
     public function testOnTimeSuccessUsesCentralTransitionAndCreditsAgency(): void
@@ -492,7 +513,7 @@ final class PaymentSettlementServiceTest extends TestCase
         self::assertCount(1, $harness['refundRequests']);
         self::assertSame($harness['log'], $harness['refundRequests'][0]->getPaymentLog());
         self::assertSame('provider-ref', $harness['refundRequests'][0]->getProviderReference());
-        self::assertSame('1250.00', $harness['refundRequests'][0]->getRequestedAmount());
+        self::assertSame(1250, $harness['refundRequests'][0]->getRequestedAmount());
         self::assertSame(2, $harness['lockState']->paymentLogLocks);
     }
 

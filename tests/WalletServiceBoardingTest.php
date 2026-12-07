@@ -42,7 +42,7 @@ class WalletServiceBoardingTest extends TestCase
             $this->assertSame('Un billet ne peut pas être embarqué sans paiement confirmé.', $exception->getMessage());
         }
 
-        $this->assertSame('500.00', $unrelatedWallet->getBlockedBalance());
+        $this->assertSame(500, $unrelatedWallet->getBlockedBalance());
     }
 
     public function testPaidReservationWithoutSuccessfulPaymentLogIsRejected(): void
@@ -171,16 +171,16 @@ class WalletServiceBoardingTest extends TestCase
         $firstTransaction = $walletService->processTicketBoarding($ticket);
         $this->assertNull($ticket->getSettlementAmount());
         $this->assertSame(80, $ticket->getTicketAmount());
-        $this->assertSame('70.00', $wallet->getBlockedBalance());
-        $this->assertSame('90.00', $wallet->getAvailableBalance());
-        $this->assertSame('80.00', $firstTransaction?->getAmount());
+        $this->assertSame(70, $wallet->getBlockedBalance());
+        $this->assertSame(90, $wallet->getAvailableBalance());
+        $this->assertSame(80, $firstTransaction?->getAmount());
 
         $boardingTransaction->setAmount('80.00');
         $replayedTransaction = $walletService->processTicketBoarding($ticket);
 
         $this->assertSame($boardingTransaction, $replayedTransaction);
-        $this->assertSame('70.00', $wallet->getBlockedBalance());
-        $this->assertSame('90.00', $wallet->getAvailableBalance());
+        $this->assertSame(70, $wallet->getBlockedBalance());
+        $this->assertSame(90, $wallet->getAvailableBalance());
     }
 
     public function testCancelledTicketIsRejected(): void

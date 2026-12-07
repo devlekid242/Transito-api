@@ -29,7 +29,7 @@ final class ReschedulePricingTest extends TestCase
         self::assertSame(1_042, $quote['adjustmentPaymentAmount']);
         self::assertSame(42, $quote['gatewayFeeDelta']);
         self::assertSame(0, $quote['refundAmount']);
-        self::assertSame('11980.00', $quote['newTotal']);
+        self::assertSame(11_980, $quote['newTotal']);
     }
 
     public function testPriceDecreaseRefundsOnlyTheTicketDelta(): void
@@ -41,7 +41,7 @@ final class ReschedulePricingTest extends TestCase
         self::assertSame(0, $quote['adjustmentPaymentAmount']);
         self::assertSame(0, $quote['gatewayFeeDelta']);
         self::assertSame(1_000, $quote['refundAmount']);
-        self::assertSame('9938.00', $quote['newTotal']);
+        self::assertSame(9_938, $quote['newTotal']);
     }
 
     public function testEqualTicketPriceStillProducesAZeroFinancialAdjustment(): void
@@ -53,7 +53,7 @@ final class ReschedulePricingTest extends TestCase
         self::assertSame(0, $quote['adjustmentPaymentAmount']);
         self::assertSame(0, $quote['gatewayFeeDelta']);
         self::assertSame(0, $quote['refundAmount']);
-        self::assertSame('10938.00', $quote['newTotal']);
+        self::assertSame(10_938, $quote['newTotal']);
     }
 
     public function testMultiPassengerAdjustmentUsesTheAggregateTicketDelta(): void
@@ -64,7 +64,7 @@ final class ReschedulePricingTest extends TestCase
         self::assertSame(1_042, $quote['adjustmentPaymentAmount']);
         self::assertSame(42, $quote['gatewayFeeDelta']);
         self::assertSame(21_000, $quote['newTicketAmount']);
-        self::assertSame('22917.00', $quote['newTotal']);
+        self::assertSame(22_917, $quote['newTotal']);
     }
 
     /**
@@ -79,7 +79,7 @@ final class ReschedulePricingTest extends TestCase
         $departure = new \DateTimeImmutable('+3 days');
         $fromTrip = $this->createMock(Trip::class);
         $fromTrip->method('getId')->willReturn(10);
-        $fromTrip->method('getPrice')->willReturn((string) $oldPrice);
+        $fromTrip->method('getPrice')->willReturn($oldPrice);
         $fromTrip->method('getDepartureTime')->willReturn($departure);
         $fromTrip->method('getAgency')->willReturn($agency);
 
@@ -87,7 +87,7 @@ final class ReschedulePricingTest extends TestCase
         $bus->method('getCapacity')->willReturn(20);
         $newTrip = $this->createMock(Trip::class);
         $newTrip->method('getId')->willReturn(11);
-        $newTrip->method('getPrice')->willReturn((string) $newPrice);
+        $newTrip->method('getPrice')->willReturn($newPrice);
         $newTrip->method('getStatus')->willReturn('planifie');
         $newTrip->method('getDepartureTime')->willReturn($departure);
         $newTrip->method('getAgency')->willReturn($agency);

@@ -312,7 +312,7 @@ final class PayoutServiceTest extends TestCase
             $entityManager->expects(self::never())->method('persist');
             $auditLogger->expects(self::once())->method('record')->willReturn(new AuditLog());
             if ($providerStatus === MobileMoneyStatus::SUCCESS) {
-                $momoFeeService->expects(self::once())->method('disbursementFee')->willReturn('0.00');
+                $momoFeeService->expects(self::once())->method('disbursementFee')->willReturn(0);
             }
             $connection->expects(self::once())->method('beginTransaction');
             $connection->expects(self::once())->method('commit');
