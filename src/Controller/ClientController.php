@@ -104,7 +104,7 @@ class ClientController extends AbstractController
         return $this->json(array_map(static fn (PaymentLog $p) => [
             'id' => $p->getId(),
             'reservationId' => $p->getReservation()?->getId(),
-            'amount' => (string) $p->getAmount(),
+            'amount' => $p->getAmount(),
             'paymentMethod' => $p->getOperator(),
             'reference' => $p->getReference(),
             'providerReference' => $p->getProviderReference(),
@@ -196,7 +196,7 @@ class ClientController extends AbstractController
         return [
             'id' => $reservation->getId(),
             'paymentStatus' => $reservation->getPaymentStatus(),
-            'totalAmount' => (string) $reservation->getTotalAmount(),
+            'totalAmount' => $reservation->getTotalAmount(),
             'paymentExpiresAt' => $reservation->getPaymentExpiresAt()?->format(\DateTimeInterface::ATOM),
             'trip' => $trip ? [
                 'id' => $trip->getId(),

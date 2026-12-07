@@ -9,6 +9,7 @@ use ApiPlatform\Metadata\Get;
 use App\Controller\BookingController;
 use App\Entity\Ticket;
 use App\Repository\ReservationRepository;
+use App\Service\XafAmount;
 use Doctrine\Common\Collections\ArrayCollection;
 use Doctrine\Common\Collections\Collection;
 use Doctrine\DBAL\Types\Types;
@@ -193,9 +194,13 @@ class Reservation
         return $this;
     }
 
-    public function getTotalAmount(): int|string|null
+    public function getTotalAmount(): ?int
     {
-        return $this->totalAmount ?? $this->legacyTotalAmount;
+        if ($this->totalAmount !== null || $this->legacyTotalAmount === null) {
+            return $this->totalAmount;
+        }
+
+        return XafAmount::parse($this->legacyTotalAmount, 'reservation.legacyTotalAmount');
     }
 
     public function getTotalAmountXaf(): ?int
