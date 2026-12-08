@@ -6,10 +6,18 @@
     "require": {
         "php": ">=8.2",
         "ext-ctype": "*",
+        "ext-curl": "*",
         "ext-gd": "*",
         "ext-iconv": "*",
+        "ext-intl": "*",
+        "ext-mbstring": "*",
+        "ext-openssl": "*",
+        "ext-pdo_mysql": "*",
+        "api-platform/core": "^4.4.11",
         "beberlei/doctrineextensions": "*",
+        "doctrine/doctrine-bundle": "^2.19.4",
         "doctrine/doctrine-migrations-bundle": "^3.7",
+        "doctrine/orm": "^3.8.0",
         "kreait/firebase-php": "^7.24",
         "lexik/jwt-authentication-bundle": "^3.2",
         "nelmio/cors-bundle": "^2.6.1",
@@ -29,21 +37,18 @@
         "symfony/rate-limiter": "7.4.*",
         "symfony/runtime": "7.4.*",
         "symfony/security-bundle": "7.4.*",
+        "symfony/serializer": "7.4.*",
         "symfony/twig-bundle": "7.4.*",
+        "symfony/validator": "7.4.*",
         "symfony/yaml": "7.4.*",
         "twilio/sdk": "^8.11.6",
         "zavudev/sdk": "*"
     },
     "require-dev": {
-        "api-platform/core": ">=4.3.15",
-        "doctrine/doctrine-bundle": ">=2.18.3",
         "doctrine/doctrine-fixtures-bundle": "^4.3",
-        "doctrine/orm": ">=3.6.7",
         "phpunit/phpunit": "^11.5",
         "symfony/browser-kit": "7.4",
-        "symfony/maker-bundle": ">=1.68",
-        "symfony/serializer": "7.4.*",
-        "symfony/validator": "7.4.*"
+        "symfony/maker-bundle": ">=1.68"
     },
     "config": {
         "allow-plugins": {
