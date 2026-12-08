@@ -64,6 +64,27 @@ final class JobReportRecorder
     }
 
     /**
+     * Refresh the current run's persisted heartbeat for long-lived workers.
+     *
+     * @param array<string, mixed> $summary
+     */
+    public function heartbeat(array $summary = []): void
+    {
+        if (!$this->isOpen() || $this->lastRun === null) {
+            return;
+        }
+
+        $currentSummary = $this->lastRun->getSummary() ?? [];
+        $this->lastRun->setSummary(array_merge(
+            $currentSummary,
+            $summary,
+            ['heartbeatAt' => (new \DateTimeImmutable())->format(\DateTimeInterface::ATOM)],
+        ));
+        $this->em->persist($this->lastRun);
+        $this->em->flush();
+    }
+
+    /**
      * À appeler depuis le subscriber lors de ConsoleEvents::ERROR pour attacher l'exception
      * au run en cours avant qu'il ne soit clos par finalizeWithExitCode().
      */
@@ -95,7 +116,7 @@ final class JobReportRecorder
         $run->setDurationMs($this->elapsedMs());
 
         if ($summary !== []) {
-            $run->setSummary($summary);
+            $run->setSummary(array_merge($run->getSummary() ?? [], $summary));
         }
         if ($issues !== []) {
             $run->setIssues($issues);

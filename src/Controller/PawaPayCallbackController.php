@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Controller;
 
+use App\Entity\PawaPayCallbackEvent;
 use App\Service\MobileMoney\PawaPayCallbackVerifier;
 use App\Service\MobileMoney\PawaPayPublicKeyFetchException;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
@@ -60,6 +61,28 @@ final class PawaPayCallbackController
                 'received_at' => (new \DateTimeImmutable())->format('Y-m-d H:i:s'),
             ]);
         } catch (UniqueConstraintViolationException) {
+            $connection = $this->em->getConnection();
+            $existing = $connection->fetchAssociative(
+                'SELECT processing_status FROM pawapay_callback_events WHERE deposit_id = ? AND final_status = ?',
+                [$depositId, $status],
+            );
+            $requeued = false;
+            if (($existing['processing_status'] ?? null) === PawaPayCallbackEvent::STATUS_FAILED) {
+                $requeued = $connection->executeStatement(
+                    'UPDATE pawapay_callback_events
+                     SET processing_status = ?, next_attempt_at = NULL, last_error = NULL
+                     WHERE deposit_id = ? AND final_status = ? AND processing_status = ?',
+                    [
+                        PawaPayCallbackEvent::STATUS_PENDING,
+                        $depositId,
+                        $status,
+                        PawaPayCallbackEvent::STATUS_FAILED,
+                    ],
+                ) === 1;
+            }
+            if ($requeued) {
+                return new JsonResponse(['success' => true, 'duplicate' => true, 'requeued' => true], 200);
+            }
             return new JsonResponse(['success' => true, 'duplicate' => true], 200);
         }
 

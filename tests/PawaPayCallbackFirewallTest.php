@@ -35,7 +35,7 @@ PEM;
         $client->disableReboot();
         $connection = static::getContainer()->get(EntityManagerInterface::class)->getConnection();
         $connection->executeStatement(
-            'CREATE TABLE pawapay_callback_events (id INTEGER PRIMARY KEY AUTOINCREMENT, deposit_id VARCHAR(36) NOT NULL, final_status VARCHAR(40) NOT NULL, raw_body TEXT NOT NULL, processing_status VARCHAR(24) NOT NULL, attempt_count INTEGER NOT NULL, received_at DATETIME NOT NULL, UNIQUE (deposit_id, final_status))',
+            'CREATE TABLE pawapay_callback_events (id INTEGER PRIMARY KEY AUTOINCREMENT, deposit_id VARCHAR(36) NOT NULL, final_status VARCHAR(40) NOT NULL, raw_body TEXT NOT NULL, processing_status VARCHAR(24) NOT NULL, attempt_count INTEGER NOT NULL, last_error TEXT DEFAULT NULL, received_at DATETIME NOT NULL, processed_at DATETIME DEFAULT NULL, next_attempt_at DATETIME DEFAULT NULL, UNIQUE (deposit_id, final_status))',
         );
 
         $keyProvider = new PawaPayPublicKeyProvider(
@@ -135,6 +135,34 @@ PEM;
             ['success' => true, 'duplicate' => true],
             json_decode((string) $client->getResponse()->getContent(), true, 512, JSON_THROW_ON_ERROR),
         );
+        self::assertSame(1, (int) $connection->fetchOne('SELECT COUNT(*) FROM pawapay_callback_events'));
+
+        $connection->executeStatement(
+            "UPDATE pawapay_callback_events SET processing_status = 'failed', attempt_count = 1, next_attempt_at = '2030-01-01 00:00:00', last_error = 'temporary' WHERE deposit_id = ? AND final_status = ?",
+            ['4985d482-454d-4ebc-abc9-ad525eef21b6', 'COMPLETED'],
+        );
+        $client->request(
+            'POST',
+            '/api/payments/pawapay/callback',
+            [],
+            [],
+            [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_HOST' => 'untrusted.example.test',
+                'HTTP_CONTENT_DIGEST' => $headers['content-digest'],
+                'HTTP_SIGNATURE_DATE' => $headers['signature-date'],
+                'HTTP_SIGNATURE' => $headers['signature'],
+                'HTTP_SIGNATURE_INPUT' => $headers['signature-input'],
+            ],
+            $body,
+        );
+        self::assertResponseStatusCodeSame(200);
+        self::assertSame(
+            ['success' => true, 'duplicate' => true, 'requeued' => true],
+            json_decode((string) $client->getResponse()->getContent(), true, 512, JSON_THROW_ON_ERROR),
+        );
+        self::assertSame('pending', $connection->fetchOne('SELECT processing_status FROM pawapay_callback_events'));
+        self::assertNull($connection->fetchOne('SELECT next_attempt_at FROM pawapay_callback_events'));
         self::assertSame(1, (int) $connection->fetchOne('SELECT COUNT(*) FROM pawapay_callback_events'));
     }
 

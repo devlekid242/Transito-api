@@ -14,7 +14,7 @@ use App\Service\XafAmount;
 use Doctrine\ORM\EntityManagerInterface;
 use Psr\Log\LoggerInterface;
 
-final class PawaPaySettlementService
+final class PawaPaySettlementService implements PawaPayCallbackSettlementInterface
 {
     public function __construct(
         private readonly EntityManagerInterface $em,
@@ -74,6 +74,11 @@ final class PawaPaySettlementService
     public function markPaymentIntentNeedsAttention(PaymentIntent $intent, string $reason): void
     {
         $this->attention(null, null, $intent, $reason);
+    }
+
+    public function markCallbackNeedsAttention(PawaPayCallbackEvent $event, string $reason): void
+    {
+        $this->attention($event, null, null, $reason);
     }
 
     private function applyConfirmedStatus(
