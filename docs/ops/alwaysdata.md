@@ -186,3 +186,41 @@ The proposed staging build files for the three front ends are
 `transito-admin-dashboard/src/environments/environment.staging.ts`, and
 `transito-partner-dashboard/src/environments/environment.staging.ts`. They are
 not created by this change; approval is required first.
+
+## Composer security audit
+
+The pre-update lock (`270eff6`) produced 64 advisory records. The severity
+column below reflects Composer's advisory feed; `not supplied` means that
+record had no severity value. The versions shown are the patched versions now
+locked in `composer.lock`, not a recommendation to upgrade beyond current
+constraints. A fresh `composer audit --locked` reports no advisories.
+
+| Package | Advisories | Severity in feed | Patched lock version |
+| --- | ---: | --- | --- |
+| `grpc/grpc` | 1 | not supplied | 1.86.0 |
+| `guzzlehttp/guzzle` | 6 | 1 high, 5 medium | 7.17.4 |
+| `phpmailer/phpmailer` | 8 | not supplied | 7.5.0 |
+| `symfony/config` | 1 | 1 low | 7.4.24 |
+| `symfony/doctrine-bridge` | 1 | not supplied | 7.4.24 |
+| `symfony/expression-language` | 2 | not supplied | 7.4.25 |
+| `symfony/filesystem` | 1 | not supplied | 7.4.25 |
+| `symfony/framework-bundle` | 4 | not supplied | 7.4.24 |
+| `symfony/http-client` | 6 | 1 high, 1 low, 4 not supplied | 7.4.25 |
+| `symfony/http-foundation` | 6 | 1 high, 5 not supplied | 7.4.25 |
+| `symfony/http-kernel` | 2 | 1 low, 1 not supplied | 7.4.25 |
+| `symfony/mailer` | 2 | not supplied | 7.4.24 |
+| `symfony/mime` | 1 | 1 medium | 7.4.24 |
+| `symfony/routing` | 3 | 1 medium, 2 not supplied | 7.4.24 |
+| `symfony/security-core` | 1 | not supplied | 7.4.25 |
+| `symfony/security-http` | 3 | 1 high, 1 low, 1 not supplied | 7.4.24 |
+| `symfony/serializer` | 5 | 1 high, 1 medium, 3 not supplied | 7.4.25 |
+| `symfony/validator` | 1 | 1 medium | 7.4.25 |
+| `symfony/yaml` | 2 | 1 high, 1 not supplied | 7.4.25 |
+| `twig/twig` | 8 | not supplied | 3.31.1 |
+
+This is 6 high, 9 medium, 4 low, and 45 without severity metadata. The
+updates stayed within the existing major-version constraints. The only newer
+direct major reported by `composer outdated --direct` is API Platform 5.0.11
+(current 4.4.11); it was not applied because the major transition may require
+API/resource metadata and integration changes. No other direct major upgrade
+was reported by that command.
