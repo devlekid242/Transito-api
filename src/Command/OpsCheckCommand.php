@@ -66,6 +66,7 @@ final class OpsCheckCommand extends Command
         #[Autowire(service: 'doctrine.migrations.dependency_factory')]
         private readonly DependencyFactory $migrations,
         private readonly EntityManagerInterface $entityManager,
+        private readonly ?array $loadedExtensions = null,
     ) {
         parent::__construct();
     }
@@ -102,7 +103,10 @@ final class OpsCheckCommand extends Command
         }
 
         foreach (self::REQUIRED_EXTENSIONS as $extension) {
-            if (!extension_loaded($extension)) {
+            if ($this->loadedExtensions !== null
+                ? !in_array($extension, $this->loadedExtensions, true)
+                : !extension_loaded($extension)
+            ) {
                 $failures[] = sprintf('Extension PHP requise absente: %s.', $extension);
             }
         }

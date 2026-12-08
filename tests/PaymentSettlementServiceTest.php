@@ -1009,7 +1009,8 @@ final class PaymentSettlementServiceTest extends TestCase
      *   auditLogger: AuditLogger,
      *   entityManager: EntityManagerInterface&\PHPUnit\Framework\MockObject\MockObject,
      *   commitState: \stdClass,
-     *   refundRequests: array<int, RefundRequest>
+     *   refundRequests: array<int, RefundRequest>,
+     *   persistedEntities: array<int, object>
      * }
      */
     private function createHarness(string $reservationStatus): array
@@ -1108,6 +1109,7 @@ final class PaymentSettlementServiceTest extends TestCase
         $paymentIntentRepository->method('findOneBy')->willReturn(null);
 
         $refundRequests = [];
+        $persistedEntities = [];
         $refundRequestRepository = $this->createMock(EntityRepository::class);
         $refundRequestRepository->method('findOneBy')->willReturnCallback(
             static function (array $criteria) use (&$refundRequests): ?RefundRequest {
@@ -1147,7 +1149,8 @@ final class PaymentSettlementServiceTest extends TestCase
             }
         );
         $entityManager->method('persist')->willReturnCallback(
-            static function (object $entity) use (&$refundRequests): void {
+            static function (object $entity) use (&$refundRequests, &$persistedEntities): void {
+                $persistedEntities[] = $entity;
                 if ($entity instanceof RefundRequest && !in_array($entity, $refundRequests, true)) {
                     $refundRequests[] = $entity;
                 }
@@ -1186,6 +1189,7 @@ final class PaymentSettlementServiceTest extends TestCase
             'commitState' => $commitState,
             'lockState' => $lockState,
             'refundRequests' => &$refundRequests,
+            'persistedEntities' => &$persistedEntities,
         ];
     }
 
@@ -1299,6 +1303,14 @@ final class PaymentSettlementServiceTest extends TestCase
         self::assertSame('NEEDS_ATTENTION', $harness['log']->getStatus());
         self::assertSame('en_attente', $harness['reservation']->getPaymentStatus());
         self::assertSame('needs_attention', $event->getProcessingStatus());
+        self::assertSame(
+            [],
+            array_values(array_filter(
+                $harness['persistedEntities'],
+                static fn (object $entity): bool => $entity instanceof \App\Entity\WalletTransaction,
+            )),
+            'A provider mismatch must not write a wallet ledger entry.',
+        );
     }
 
     private function createPaymentConfirmController(

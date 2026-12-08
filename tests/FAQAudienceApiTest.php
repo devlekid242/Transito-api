@@ -95,6 +95,7 @@ final class FAQAudienceApiTest extends TestCase
             [dirname(__DIR__) . '/src/Entity'],
             true,
         );
+        $configuration->setUseSchemaEditorApi(true);
         $connection = DriverManager::getConnection([
             'driver' => 'pdo_sqlite',
             'memory' => true,

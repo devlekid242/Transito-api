@@ -91,7 +91,12 @@ final class OpsCheckCommandTest extends KernelTestCase
         ]);
 
         try {
-            $command = new OpsCheckCommand($entityManager->getConnection(), $migrationFactory, $entityManager);
+            $command = new OpsCheckCommand(
+                $entityManager->getConnection(),
+                $migrationFactory,
+                $entityManager,
+                ['gd', 'intl', 'pdo_mysql', 'openssl', 'curl', 'mbstring'],
+            );
             $tester = new CommandTester($command);
 
             self::assertSame(0, $tester->execute([]), $tester->getDisplay());

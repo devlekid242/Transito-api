@@ -22,8 +22,13 @@ final class PawaPayProcessCallbacksCommandTest extends KernelTestCase
     {
         self::bootKernel();
         $this->em = static::getContainer()->get(EntityManagerInterface::class);
+        $this->em->getConfiguration()->setUseSchemaEditorApi(true);
         $metadata = $this->em->getClassMetadata(PawaPayCallbackEvent::class);
-        (new SchemaTool($this->em))->createSchema([$metadata]);
+        $schemaTool = new SchemaTool($this->em);
+        if ($this->em->getConnection()->createSchemaManager()->tablesExist(['pawapay_callback_events'])) {
+            $schemaTool->dropSchema([$metadata]);
+        }
+        $schemaTool->createSchema([$metadata]);
     }
 
     public function testTimeLimitAndMemoryLimitExitSuccessfully(): void
@@ -81,6 +86,7 @@ final class PawaPayProcessCallbacksCommandTest extends KernelTestCase
         $logger->expects(self::once())->method('error');
         $tester = new CommandTester($this->command($settlement, 3, $logger));
 
+        $beforeAttempt = time();
         self::assertSame(0, $tester->execute([
             '--time-limit' => '1',
             '--sleep' => '1',
@@ -91,7 +97,7 @@ final class PawaPayProcessCallbacksCommandTest extends KernelTestCase
             $this->em->getConnection()->fetchOne("SELECT processing_status FROM pawapay_callback_events WHERE deposit_id = 'backoff-retry'"),
         );
         self::assertGreaterThan(
-            time(),
+            $beforeAttempt,
             strtotime((string) $this->em->getConnection()->fetchOne("SELECT next_attempt_at FROM pawapay_callback_events WHERE deposit_id = 'backoff-retry'")),
         );
         self::assertSame(

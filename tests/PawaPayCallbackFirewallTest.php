@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace App\Tests;
 
+use App\Entity\PawaPayCallbackEvent;
 use App\Service\MobileMoney\PawaPayCallbackVerifier;
 use App\Service\MobileMoney\PawaPayPublicKeyProvider;
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\Tools\SchemaTool;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\HttpClient\MockHttpClient;
@@ -33,10 +35,15 @@ PEM;
     {
         $client = static::createClient();
         $client->disableReboot();
-        $connection = static::getContainer()->get(EntityManagerInterface::class)->getConnection();
-        $connection->executeStatement(
-            'CREATE TABLE pawapay_callback_events (id INTEGER PRIMARY KEY AUTOINCREMENT, deposit_id VARCHAR(36) NOT NULL, final_status VARCHAR(40) NOT NULL, raw_body TEXT NOT NULL, processing_status VARCHAR(24) NOT NULL, attempt_count INTEGER NOT NULL, last_error TEXT DEFAULT NULL, received_at DATETIME NOT NULL, processed_at DATETIME DEFAULT NULL, next_attempt_at DATETIME DEFAULT NULL, UNIQUE (deposit_id, final_status))',
-        );
+        $entityManager = static::getContainer()->get(EntityManagerInterface::class);
+        $entityManager->getConfiguration()->setUseSchemaEditorApi(true);
+        $metadata = $entityManager->getClassMetadata(PawaPayCallbackEvent::class);
+        $schemaTool = new SchemaTool($entityManager);
+        if ($entityManager->getConnection()->createSchemaManager()->tablesExist(['pawapay_callback_events'])) {
+            $schemaTool->dropSchema([$metadata]);
+        }
+        $schemaTool->createSchema([$metadata]);
+        $connection = $entityManager->getConnection();
 
         $keyProvider = new PawaPayPublicKeyProvider(
             new MockHttpClient([

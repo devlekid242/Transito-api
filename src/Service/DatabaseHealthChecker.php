@@ -16,7 +16,7 @@ final class DatabaseHealthChecker implements DatabaseAvailabilityInterface
     public function isAvailable(): bool
     {
         try {
-            $this->connection->connect();
+            $this->connection->executeQuery('SELECT 1')->free();
             return true;
         } catch (Exception) {
             return false;
