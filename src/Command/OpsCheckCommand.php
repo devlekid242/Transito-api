@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace App\Command;
 
 use App\Entity\JobRun;
+use App\Service\DatabaseServerVersionMatcher;
 use Doctrine\DBAL\Connection;
 use Doctrine\Migrations\DependencyFactory;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 
@@ -21,6 +23,7 @@ final class OpsCheckCommand extends Command
     private const CALLBACK_PATH = '/api/payments/pawapay/callback';
     private const REQUIRED_ENV = [
         'APP_SECRET',
+        'DEFAULT_URI',
         'DATABASE_URL',
         'MOMO_BASE_URL',
         'MOMO_TARGET_ENVIRONMENT',
@@ -51,7 +54,7 @@ final class OpsCheckCommand extends Command
         'PAWAPAY_REQUEST_TIMEOUT_SECONDS',
         'CORS_ALLOW_ORIGIN',
     ];
-    private const REQUIRED_EXTENSIONS = ['gd', 'intl', 'pdo_mysql', 'openssl', 'curl', 'mbstring'];
+    private const REQUIRED_EXTENSIONS = ['gd', 'intl', 'pdo_mysql', 'openssl', 'curl', 'mbstring', 'fileinfo'];
     private const EXPECTED_JOBS = [
         'transito:bookings:expire-pending' => 5,
         'transito:momo:poll-payments' => 5,
@@ -71,10 +74,21 @@ final class OpsCheckCommand extends Command
         parent::__construct();
     }
 
+    protected function configure(): void
+    {
+        $this->addOption(
+            'database-platform-only',
+            null,
+            InputOption::VALUE_NONE,
+            'Vérifie uniquement la compatibilité serveur/configuration de la base.',
+        );
+    }
+
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $failures = [];
         $environment = $this->environment();
+        $databasePlatformOnly = (bool) $input->getOption('database-platform-only');
 
         foreach (self::REQUIRED_ENV as $name) {
             if (($environment[$name] ?? '') === '') {
@@ -143,15 +157,23 @@ final class OpsCheckCommand extends Command
 
         if ($databaseAvailable) {
             try {
-                $this->checkMigrations($failures);
+                $this->checkDatabasePlatform($failures);
             } catch (\Throwable) {
-                $failures[] = 'État des migrations impossible à vérifier.';
+                $failures[] = 'Plateforme de base de données impossible à vérifier.';
             }
 
-            try {
-                $this->checkJobHeartbeats($failures);
-            } catch (\Throwable) {
-                $failures[] = 'Battements de cœur des tâches impossibles à vérifier.';
+            if (!$databasePlatformOnly) {
+                try {
+                    $this->checkMigrations($failures);
+                } catch (\Throwable) {
+                    $failures[] = 'État des migrations impossible à vérifier.';
+                }
+
+                try {
+                    $this->checkJobHeartbeats($failures);
+                } catch (\Throwable) {
+                    $failures[] = 'Battements de cœur des tâches impossibles à vérifier.';
+                }
             }
         }
 
@@ -164,6 +186,24 @@ final class OpsCheckCommand extends Command
 
         $output->writeln('<info>Configuration opérationnelle valide.</info>');
         return Command::SUCCESS;
+    }
+
+    /**
+     * @param list<string> $failures
+     */
+    private function checkDatabasePlatform(array &$failures): void
+    {
+        $params = $this->connection->getParams();
+        $driver = $params['driver'] ?? '';
+        if (!in_array($driver, ['pdo_mysql', 'mysqli'], true)) {
+            return;
+        }
+
+        $configuredVersion = $params['serverVersion'] ?? '';
+        $actualVersion = (string) $this->connection->fetchOne('SELECT VERSION()');
+        if (!DatabaseServerVersionMatcher::matches((string) $configuredVersion, $actualVersion)) {
+            $failures[] = 'La famille ou la version majeure de la base ne correspond pas à DATABASE_URL serverVersion.';
+        }
     }
 
     /**

@@ -57,6 +57,7 @@ final class OpsCheckCommandTest extends KernelTestCase
 
         $previous = $this->setEnvironment([
             'APP_SECRET' => 'app-secret-placeholder',
+            'DEFAULT_URI' => 'https://api.example.test',
             'DATABASE_URL' => 'sqlite:///:memory:',
             'MOMO_BASE_URL' => 'https://momo.example.test',
             'MOMO_TARGET_ENVIRONMENT' => 'sandbox',
@@ -95,7 +96,7 @@ final class OpsCheckCommandTest extends KernelTestCase
                 $entityManager->getConnection(),
                 $migrationFactory,
                 $entityManager,
-                ['gd', 'intl', 'pdo_mysql', 'openssl', 'curl', 'mbstring'],
+                ['gd', 'intl', 'pdo_mysql', 'openssl', 'curl', 'mbstring', 'fileinfo'],
             );
             $tester = new CommandTester($command);
 
@@ -111,7 +112,7 @@ final class OpsCheckCommandTest extends KernelTestCase
         $sentinel = 'ops-check-secret-sentinel';
         $values = [];
         foreach ([
-            'APP_SECRET', 'DATABASE_URL', 'MOMO_BASE_URL', 'MOMO_TARGET_ENVIRONMENT',
+            'APP_SECRET', 'DEFAULT_URI', 'DATABASE_URL', 'MOMO_BASE_URL', 'MOMO_TARGET_ENVIRONMENT',
             'MOMO_CURRENCY', 'MOMO_COLLECTION_SUBSCRIPTION_KEY', 'MOMO_COLLECTION_API_USER',
             'MOMO_COLLECTION_API_KEY', 'MOMO_DISBURSEMENT_SUBSCRIPTION_KEY',
             'MOMO_DISBURSEMENT_API_USER', 'MOMO_DISBURSEMENT_API_KEY', 'MOMO_CALLBACK_HOST',

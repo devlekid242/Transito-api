@@ -42,6 +42,10 @@ final class JobRunTrackingSubscriber implements EventSubscriberInterface
             return;
         }
 
+        if ($name === 'transito:ops:check' && $event->getInput()->getOption('database-platform-only')) {
+            return;
+        }
+
         // Heuristique simple : un cron tourne sans TTY (non-interactif), une exécution manuelle
         // en terminal est interactive par défaut. À ajuster si besoin selon votre configuration.
         $triggeredBy = $event->getInput()->isInteractive() ? 'manuel' : 'cron';

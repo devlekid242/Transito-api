@@ -25,6 +25,9 @@ php bin/console cache:clear --env=prod --no-debug
 step "Warm production cache"
 php bin/console cache:warmup --env=prod --no-debug
 
+step "Verify database platform before migrations"
+php bin/console transito:ops:check --database-platform-only --env=prod --no-debug
+
 step "Apply pending migrations"
 php bin/console doctrine:migrations:migrate --no-interaction --env=prod --no-debug
 
@@ -35,6 +38,6 @@ step "Set writable runtime directories"
 chmod -R u+rwX var
 
 step "Check production readiness"
-php bin/console ops:check --env=prod --no-debug
+php bin/console transito:ops:check --env=prod --no-debug
 
 printf '\n%s\n' "Deployment steps completed."

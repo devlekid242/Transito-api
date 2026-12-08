@@ -12,11 +12,12 @@ version required by `composer.json` (`>=8.2`) and keep CLI PHP on the same
 version.
 
 Enable and verify `gd`, `intl`, `pdo_mysql`, `openssl`, `curl`, `mbstring`,
-`ctype`, `iconv`, `PDO`, `filter`, `hash`, `json`, `sodium`, and `xml`:
+`fileinfo`, `ctype`, `iconv`, `PDO`, `filter`, `hash`, `json`, `sodium`, and
+`xml`:
 
 ```sh
 php -m
-php -r 'foreach (["gd","intl","pdo_mysql","openssl","curl","mbstring"] as $e) { if (!extension_loaded($e)) { fwrite(STDERR, "$e missing\n"); exit(1); } }'
+php -r 'foreach (["gd","intl","pdo_mysql","openssl","curl","mbstring","fileinfo"] as $e) { if (!extension_loaded($e)) { fwrite(STDERR, "$e missing\n"); exit(1); } }'
 ```
 
 `composer check-platform-reqs --no-dev` checks the extensions declared by the
@@ -30,12 +31,23 @@ Copy `docs/ops/env.prod.example` to an uncommitted server-side `.env.local`, or
 set the same variables in the Alwaysdata service environment. Never commit
 actual credentials. If using a compiled environment, run `composer dump-env
 prod` only after setting the production values.
+Set `DEFAULT_URI` to the canonical HTTPS origin of the API; this is required
+for URL generation from console commands and production cache warmup.
 
-Set `DATABASE_URL` with the server's MariaDB version in `serverVersion`.
-`PAWAPAY_CALLBACK_URL` must be exactly
-`https://<API-host>/api/payments/pawapay/callback`; register that identical
-string in the PawaPay **sandbox** dashboard. Do not hard-code a real host in
-the application.
+`DATABASE_URL`'s `serverVersion` **must match the database server**. Read the
+server family and version using `SELECT VERSION()` in its SQL client, then use
+the matching Doctrine value (for example, `mariadb-10.4.32` for MariaDB 10.4
+or `8.0.32` for MySQL 8.0). `transito:ops:check --database-platform-only`
+compares the configured family and major version with `SELECT VERSION()`
+before the deployment script runs migrations. The example in
+`env.prod.example` is not a substitute for checking the Alwaysdata database.
+
+The callback example is
+`https://ubu.alwaysdata.net/api/payments/pawapay/callback`; set
+`PAWAPAY_CALLBACK_URL` to that exact value and register the identical string in
+the PawaPay **sandbox** dashboard. The health endpoint example is
+`https://ubu.alwaysdata.net/api/health`. Keep the callback host configurable
+in the server environment; do not hard-code it in application code.
 
 For `PAWAPAY_SIGNATURE_PRIVATE_KEY`, use a protected environment variable
 containing the PEM with newline characters, or a quoted multi-line value
@@ -77,22 +89,25 @@ mysql -u "$DB_USER" -p -e "DROP DATABASE \`$DB_NAME\`; CREATE DATABASE \`$DB_NAM
 ```
 
 Then apply the baseline `Version20261207212541`, followed by
-`Version20261208090000` and `Version20261208110000`. The baseline is only for
+`Version20261208090000`, `Version20261208110000`, and
+`Version20261208120000`. The baseline is only for
 an empty database. Never run its `down()`. Do not point the deployment at a
 database containing legacy data and do not try to repair it by applying the
 baseline. Replace the shell placeholders only on the server; do not put real
 credentials in the runbook.
 
-**Deployment is currently blocked by schema drift.** On the disposable MariaDB
-verification database, all three migrations ran, but
-`doctrine:schema:validate` reported that the database schema is not in sync.
-`doctrine:schema:update --dump-sql` showed column-definition/default drift
-across the baseline tables. `doctrine:migrations:diff` also failed with
-`The metadata storage is not up to date` even after
-`doctrine:migrations:sync-metadata-storage`. Do not deploy until the baseline
-and migration metadata/schema differences are resolved and both validation
-commands pass. The deploy script now runs schema validation and stops on this
-condition; it never alters schema through `schema:update`.
+On disposable MariaDB 10.4.32, `serverVersion=8.0.32` was incorrect: schema
+validation failed and `schema:update --dump-sql` proposed 41 statements. With
+`serverVersion=mariadb-10.4.32`, after clearing the stale test cache, all four
+migrations through `Version20261208120000` completed, `schema:validate` passed,
+`schema:update --dump-sql` produced no statements, and
+`doctrine:migrations:diff` reported “No changes detected in your mapping
+information.” (Doctrine returns exit code 1 for an empty diff). The temporary
+databases were removed. The initial post-migration discrepancy disappeared
+after clearing the test cache, indicating stale cached metadata; no baseline
+or migration was changed to conceal it. The deployment script checks the
+database platform before migrations and validates the resulting schema; it
+never executes `schema:update`.
 
 ## 6. Deploy after `git pull`
 
@@ -103,8 +118,9 @@ APP_ENV=prod bash scripts/deploy.sh
 ```
 
 The script installs with `--no-dev`, clears and warms the production cache,
-applies migrations without dropping data, fixes `var/` ownership permissions,
-then runs `ops:check`. Review its exit status before enabling traffic.
+checks the configured database platform before migrations, applies migrations
+without dropping data, validates the schema, fixes `var/` permissions, then
+runs `transito:ops:check`. Review its exit status before enabling traffic.
 
 ## 7. Callback worker
 
@@ -138,7 +154,7 @@ Run callback retention daily:
 cd "$HOME/transito/Transito-api" && php bin/console transito:pawapay:purge-callbacks --days=30 --env=prod --no-debug
 ```
 
-The commands use `JobReportRecorder`; `ops:check` checks the latest execution
+The commands use `JobReportRecorder`; `transito:ops:check` checks the latest execution
 and reports overdue heartbeats. On a new installation, run each scheduled task
 once before the first final readiness check so the heartbeat table is seeded.
 Minute jobs and the worker have a five-minute silence threshold; the daily
@@ -168,12 +184,19 @@ credentials in this deployment.
 | `/api/public/enrollment` | `POST` | Partner application submission |
 | `/api/public/enrollment/status/{reference}` | `GET` | Application status lookup |
 | `/api/public/enrollment/document-types`, `/api/public/enrollment/requirements` | `GET` | Application requirements |
-| `/api/public/enrollment/{applicationId}/documents` | `POST` | Currently needed for onboarding, but numeric ID is not a sufficient capability |
+| `/api/public/enrollment/{reference}/documents` | `POST` | Requires a 256-bit random token in `X-Enrollment-Upload-Token`, expires after 24 hours, is IP-rate-limited, and accepts only content-verified PDF/JPEG/PNG files |
 | `/api/public/contact` | `POST` | Public contact form |
 | `/api/public/payment-config`, `/api/public/site-config`, `/api/public/pages/{home\|agences\|contact\|confidentialite}` | `GET` | Public app/site configuration and pages |
 
-The enrollment document-upload route should gain an unguessable, scoped
-enrollment capability before real applicant documents are accepted.
+New enrollment documents are stored under `var/private/application-documents`,
+outside `public/`; there is no public read route. Only an authenticated
+moderation administrator can download one through
+`/api/admin/application-documents/{id}/file`. Before deployment, inspect the
+legacy `public/uploads/applications` directory and the corresponding database
+paths. If old files exist, back them up, move them to the private storage root,
+update each `file_path` to its private relative path, verify administrator
+downloads and that no public copy remains, then remove public copies only after
+a reviewed backup. This documentation does not inspect or migrate those files.
 `/api/docs` and `/api/contexts/*` are not public; they require `ROLE_ADMIN`.
 No profiler or debug toolbar should be enabled with production `APP_DEBUG=0`.
 Set PHP/application error logs to a directory outside `public/` (for example
