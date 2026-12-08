@@ -12,6 +12,7 @@ final class MobileMoneyStatus
     public const PENDING = 'PENDING';
     public const SUCCESS = 'SUCCESS';
     public const FAILED = 'FAILED';
+    public const NEEDS_ATTENTION = 'NEEDS_ATTENTION';
 
     public function __construct(
         public readonly string $status,        // PENDING | SUCCESS | FAILED

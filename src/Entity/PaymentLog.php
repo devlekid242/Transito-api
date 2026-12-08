@@ -85,6 +85,9 @@ class PaymentLog
     #[Groups(['payment:read'])]
     private ?string $operator = null; // Ex: MTN, AIRTEL
 
+    #[ORM\Column(name: 'payment_gateway', length: 20, options: ['default' => 'legacy'])]
+    private string $paymentGateway = 'legacy';
+
     #[ORM\Column(length: 100, unique: true)]
     #[Groups(['payment:read'])]
     private ?string $reference = null; // L'ID envoyé par l'opérateur GSM
@@ -186,6 +189,20 @@ class PaymentLog
     public function setOperator(string $operator): static
     {
         $this->operator = $operator;
+        return $this;
+    }
+
+    public function getPaymentGateway(): string
+    {
+        return $this->paymentGateway;
+    }
+
+    public function setPaymentGateway(string $paymentGateway): static
+    {
+        if (!in_array($paymentGateway, ['legacy', 'pawapay'], true)) {
+            throw new \InvalidArgumentException('Passerelle de paiement inconnue.');
+        }
+        $this->paymentGateway = $paymentGateway;
         return $this;
     }
 

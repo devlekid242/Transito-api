@@ -19,6 +19,11 @@ use App\Service\XafAmount;
 use App\Service\MomoFeeService;
 use App\Service\RescheduleService;
 use App\Service\MobileMoney\MobileMoneyGatewayFactory;
+use App\Service\MobileMoney\MobileMoneyGatewayInterface;
+use App\Service\MobileMoney\MobileMoneyException;
+use App\Service\MobileMoney\PawaPayFailureMessageMapper;
+use App\Service\MobileMoney\PawaPayGatewayFactory;
+use App\Service\MobileMoney\PawaPayRejectedException;
 use App\Service\MobileMoney\PaymentProviderResolver;
 use App\Enum\PaymentProvider;
 use Doctrine\ORM\EntityManagerInterface;
@@ -45,13 +50,20 @@ class PaymentController extends AbstractController
         private AuditLogger $auditLogger,
         private RescheduleService $rescheduleService,
         private MobileMoneyGatewayFactory $mobileMoneyGatewayFactory,
+        private PawaPayGatewayFactory $pawaPayGatewayFactory,
+        private PawaPayFailureMessageMapper $pawaPayFailureMessages,
         private PaymentProviderResolver $providerResolver,
         private MomoFeeService $momoFeeService,
         private PaymentSettlementService $paymentSettlementService,
         private RateLimiterFactoryInterface $paymentConfirmUserLimiter,
         private LoggerInterface $logger,
         private int $confirmCooldownSeconds = 4,
-    ) {}
+        private string $paymentGateway = 'legacy',
+    ) {
+        if (!in_array($this->paymentGateway, ['legacy', 'pawapay'], true)) {
+            throw new \InvalidArgumentException('PAYMENT_GATEWAY doit valoir legacy ou pawapay.');
+        }
+    }
 
 
     private function normalizeXafAmount(mixed $value): ?int
@@ -63,6 +75,28 @@ class PaymentController extends AbstractController
         }
 
         return $amount > 0 ? $amount : null;
+    }
+
+    #[Route('/api/payments/pawapay/predict-provider', name: 'api_payments_pawapay_predict_provider', methods: ['POST'])]
+    public function predictPawaPayProvider(Request $request): JsonResponse
+    {
+        $data = json_decode($request->getContent(), true);
+        $phoneNumber = is_array($data) ? ($data['phoneNumber'] ?? $data['phone_number'] ?? null) : null;
+        if (!is_string($phoneNumber) || trim($phoneNumber) === '') {
+            return new JsonResponse(['error' => 'phoneNumber est requis.'], 400);
+        }
+
+        try {
+            return new JsonResponse($this->pawaPayGatewayFactory->predictProvider($phoneNumber));
+        } catch (\InvalidArgumentException $exception) {
+            return new JsonResponse(['error' => $exception->getMessage()], 400);
+        } catch (MobileMoneyException $exception) {
+            $this->logger->warning('Prédiction du fournisseur PawaPay indisponible.', [
+                'exceptionClass' => $exception::class,
+                'providerHttpStatus' => $exception->getHttpStatusCode(),
+            ]);
+            return new JsonResponse(['error' => 'La sélection de l’opérateur est momentanément indisponible.'], 503);
+        }
     }
 
     public function initiate(Request $request): JsonResponse
@@ -186,11 +220,31 @@ class PaymentController extends AbstractController
                 throw new \LogicException('Snapshot de paiement manquant après validation.');
             }
 
+            $pawaPayGateway = null;
+            if ($this->paymentGateway === 'pawapay') {
+                try {
+                    $pawaPayGateway = $this->pawaPayGatewayFactory->get($method);
+                    $pawaPayGateway->assertDepositAllowed($amount);
+                } catch (PawaPayRejectedException $exception) {
+                    $connection->rollBack();
+                    return new JsonResponse(['error' => $exception->getMessage()], 422);
+                } catch (MobileMoneyException $exception) {
+                    $connection->rollBack();
+                    $this->logger->error('Prévalidation du dépôt PawaPay impossible.', [
+                        'provider' => $method,
+                        'exceptionClass' => $exception::class,
+                        'providerHttpStatus' => $exception->getHttpStatusCode(),
+                    ]);
+                    return new JsonResponse(['error' => 'Le paiement Mobile Money est momentanément indisponible.'], 503);
+                }
+            }
+
             $log = new PaymentLog();
             $log->setReservation($reservation);
             $log->setUser($user);
             $log->setIdempotencyKey($idempotencyKey !== '' ? $idempotencyKey : null);
             $log->setOperator($method);
+            $log->setPaymentGateway($this->paymentGateway);
             $reference = Uuid4Generator::generate();
             $log->setReference($reference);
             $log->setAmount($amount);
@@ -207,15 +261,34 @@ class PaymentController extends AbstractController
             // SUCCESS/FAILED — comme le fait déjà remarquer le commentaire existant
             // juste au-dessus de confirm().
             try {
-                $gateway = $this->mobileMoneyGatewayFactory->get($method);
+                $gateway = $pawaPayGateway ?? $this->mobileMoneyGatewayFactory->get($method);
                 $gateway->requestToPay(
                     referenceId: $reference,               // même valeur que PaymentLog::reference
-                    amount: XafAmount::providerAmount($amount),
+                    amount: $this->paymentGateway === 'pawapay'
+                        ? (string) $amount
+                        : XafAmount::providerAmount($amount),
                     msisdn: $reservation->getPaymentPhone(),
                     externalId: $reference,
                     payerMessage: MobileMoneyTextSanitizer::sanitize(sprintf('Reservation #%d', $reservation->getId())),
                     payeeNote: 'Transito',
                 );
+            } catch (PawaPayRejectedException $exception) {
+                $log->setStatus('FAILED')
+                    ->setProcessedAt(new \DateTime())
+                    ->setRawResponse(json_encode([
+                        'source' => 'pawapay_initiation',
+                        'failureCode' => $exception->getFailureCode(),
+                    ], JSON_THROW_ON_ERROR));
+                if ($reservation->getPaymentStatus() === 'en_attente') {
+                    $this->stateTransitions->transitionReservationPayment($reservation, 'echoue');
+                    $this->em->persist($reservation);
+                }
+                $this->em->flush();
+                return new JsonResponse([
+                    'success' => false,
+                    'status' => 'failure',
+                    'message' => $exception->getMessage(),
+                ], 422);
             } catch (\App\Service\MobileMoney\MobileMoneyException $e) {
                 $this->logger->warning('Initiation Mobile Money incertaine; le paiement reste à réconcilier.', [
                     'paymentLogId' => $log->getId(),
@@ -260,6 +333,7 @@ class PaymentController extends AbstractController
 
         $connection = $this->em->getConnection();
         $connection->beginTransaction();
+        $pawaPayGateway = null;
         try {
             $intent = $this->em->getRepository(PaymentIntent::class)->findOneBy(['reference' => $reference]);
             if (!$intent || $intent->getUser()?->getId() !== $user->getId()) {
@@ -298,7 +372,25 @@ class PaymentController extends AbstractController
                     'idempotent' => true,
                 ], 202);
             }
+            if ($this->paymentGateway === 'pawapay') {
+                try {
+                    $pawaPayGateway = $this->pawaPayGatewayFactory->get($intent->getOperator());
+                    $pawaPayGateway->assertDepositAllowed($intent->getAmount());
+                } catch (PawaPayRejectedException $exception) {
+                    $connection->rollBack();
+                    return new JsonResponse(['error' => $exception->getMessage()], 422);
+                } catch (MobileMoneyException $exception) {
+                    $connection->rollBack();
+                    $this->logger->error('Prévalidation du dépôt PawaPay du report impossible.', [
+                        'paymentIntentId' => $intent->getId(),
+                        'exceptionClass' => $exception::class,
+                        'providerHttpStatus' => $exception->getHttpStatusCode(),
+                    ]);
+                    return new JsonResponse(['error' => 'Le paiement Mobile Money est momentanément indisponible.'], 503);
+                }
+            }
             $intent->markInitiated();
+            $intent->setPaymentGateway($this->paymentGateway);
             $this->em->persist($intent);
             $this->em->flush();
             $connection->commit();
@@ -310,14 +402,27 @@ class PaymentController extends AbstractController
         }
 
         try {
-            $this->mobileMoneyGatewayFactory->get($intent->getOperator())->requestToPay(
+            $gateway = $intent->getPaymentGateway() === 'pawapay'
+                ? $pawaPayGateway
+                : $this->mobileMoneyGatewayFactory->get($intent->getOperator());
+            if ($gateway === null) {
+                throw new \LogicException('La passerelle de paiement PawaPay attendue n’est pas disponible.');
+            }
+            $gateway->requestToPay(
                 referenceId: $intent->getReference(),
-                amount: XafAmount::providerAmount($intent->getAmount()),
+                amount: $intent->getPaymentGateway() === 'pawapay'
+                    ? (string) $intent->getAmount()
+                    : XafAmount::providerAmount($intent->getAmount()),
                 msisdn: $reservation->getPaymentPhone(),
                 externalId: $intent->getReference(),
                 payerMessage: MobileMoneyTextSanitizer::sanitize(sprintf('Reschedule #%d', $adjustment->getId())),
                 payeeNote: 'Transito',
             );
+        } catch (PawaPayRejectedException $exception) {
+            $intent->setStatus(PaymentIntent::STATUS_FAILED)->setProcessedAt(new \DateTimeImmutable());
+            $adjustment->setStatus(ReservationReschedule::STATUS_FAILED);
+            $this->em->flush();
+            return new JsonResponse(['error' => $exception->getMessage()], 422);
         } catch (\App\Service\MobileMoney\MobileMoneyException $exception) {
             $this->logger->warning('Initiation Mobile Money du report incertaine; le statut reste à réconcilier.', [
                 'paymentIntentId' => $intent->getId(),
@@ -407,8 +512,7 @@ class PaymentController extends AbstractController
         }
 
         try {
-            $providerStatus = $this->mobileMoneyGatewayFactory
-                ->get((string) $log->getOperator())
+            $providerStatus = $this->collectionGateway($log->getPaymentGateway(), (string) $log->getOperator())
                 ->getCollectionStatus((string) $log->getReference());
         } catch (\Throwable $exception) {
             $this->logger->warning('Consultation du statut Mobile Money momentanément indisponible.', [
@@ -419,6 +523,21 @@ class PaymentController extends AbstractController
                 $log,
                 max(1, $this->confirmCooldownSeconds),
                 'Vérification momentanément indisponible. Le paiement reste en attente.',
+                null,
+                'pending',
+            );
+        }
+
+        if ($providerStatus->status === \App\Service\MobileMoney\MobileMoneyStatus::NEEDS_ATTENTION) {
+            $log->setStatus('NEEDS_ATTENTION')->setProcessedAt(new \DateTime());
+            $this->em->flush();
+            $this->logger->critical('Statut de paiement inconnu renvoyé par PawaPay.', [
+                'paymentLogId' => $log->getId(),
+            ]);
+            return $this->paymentStatusResponse(
+                $log,
+                max(1, $this->confirmCooldownSeconds),
+                'Le statut du paiement doit être vérifié par notre support.',
                 null,
                 'pending',
             );
@@ -442,9 +561,19 @@ class PaymentController extends AbstractController
         return $this->paymentStatusResponse(
             $log,
             max(1, $this->confirmCooldownSeconds),
-            null,
+            $log->getPaymentGateway() === 'pawapay'
+                && $providerStatus->status === \App\Service\MobileMoney\MobileMoneyStatus::FAILED
+                ? $this->pawaPayFailureMessages->message($providerStatus->reason ?? 'UNSPECIFIED_FAILURE')
+                : null,
             $settlement['status'],
         );
+    }
+
+    private function collectionGateway(string $gateway, string $operator): MobileMoneyGatewayInterface
+    {
+        return $gateway === 'pawapay'
+            ? $this->pawaPayGatewayFactory->get($operator)
+            : $this->mobileMoneyGatewayFactory->get($operator);
     }
 
     private function isFinalPaymentStatus(?string $status): bool
@@ -917,7 +1046,7 @@ class PaymentController extends AbstractController
     }
 
     public function transactionStatus(string $transactionId): JsonResponse
-    {
+     {
         $log = $this->em->getRepository(PaymentLog::class)->findOneBy(['reference' => $transactionId]);
         if (!$log) return new JsonResponse(['error' => 'Not found'], 404);
 

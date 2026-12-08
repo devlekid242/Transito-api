@@ -47,6 +47,9 @@ class PaymentIntent
     #[ORM\Column(length: 50)]
     private string $operator;
 
+    #[ORM\Column(name: 'payment_gateway', length: 20, options: ['default' => 'legacy'])]
+    private string $paymentGateway = 'legacy';
+
     #[ORM\Column(name: 'provider_reference', length: 150, nullable: true, unique: true)]
     private ?string $providerReference = null;
 
@@ -92,6 +95,15 @@ class PaymentIntent
     public function setStatus(string $status): static { $this->status = $status; return $this; }
     public function getOperator(): string { return $this->operator; }
     public function setOperator(string $operator): static { $this->operator = $operator; return $this; }
+    public function getPaymentGateway(): string { return $this->paymentGateway; }
+    public function setPaymentGateway(string $paymentGateway): static
+    {
+        if (!in_array($paymentGateway, ['legacy', 'pawapay'], true)) {
+            throw new \InvalidArgumentException('Passerelle de paiement inconnue.');
+        }
+        $this->paymentGateway = $paymentGateway;
+        return $this;
+    }
     public function getProviderReference(): ?string { return $this->providerReference; }
     public function setProviderReference(?string $providerReference): static { $this->providerReference = $providerReference; return $this; }
     public function getRawResponse(): ?string { return $this->rawResponse; }
