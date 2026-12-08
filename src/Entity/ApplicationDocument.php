@@ -3,8 +3,6 @@
 namespace App\Entity;
 
 use ApiPlatform\Metadata\ApiResource;
-use ApiPlatform\Metadata\Get;
-use ApiPlatform\Metadata\GetCollection;
 use App\Repository\ApplicationDocumentRepository;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
@@ -17,16 +15,7 @@ use Symfony\Component\Validator\Constraints as Assert;
 // supprimée en 3.x. Le reste du projet (voir Agency.php) utilise déjà la syntaxe
 // moderne 'operations: [...]' — on aligne cette entité pour rester cohérent.
 #[ApiResource(
-    operations: [
-        new GetCollection(
-            name: 'api_application_documents_list',
-            security: "is_granted('ROLE_ADMIN')"
-        ),
-        new Get(
-            name: 'api_application_documents_detail',
-            security: "is_granted('ROLE_ADMIN')"
-        ),
-    ],
+    operations: [],
     normalizationContext: ['groups' => ['application_document:read']]
 )]
 class ApplicationDocument
@@ -66,17 +55,13 @@ class ApplicationDocument
     private ?\DateTimeInterface $uploadedAt = null;
 
     #[ORM\Column(length: 500)]
-    #[Assert\NotBlank(message: "L'URL du document est obligatoire.")]
-    #[Assert\Url(message: "L'URL doit être valide.", requireTld: false)]
-    #[Groups(['application_document:read'])]
-    private string $url;
+    private string $url = '';
 
     #[ORM\Column(length: 100, nullable: true)]
     #[Groups(['application_document:read'])]
     private ?string $mimeType = null;
 
     #[ORM\Column(name: 'original_filename', length: 255, nullable: true)]
-    #[Groups(['application_document:read'])]
     private ?string $originalFilename = null;
 
     #[ORM\Column(name: 'file_path', length: 500, nullable: true)]

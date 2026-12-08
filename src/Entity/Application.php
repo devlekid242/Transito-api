@@ -49,6 +49,12 @@ class Application
     #[Groups(['application:read', 'application:write'])]
     private string $reference;
 
+    #[ORM\Column(name: 'document_upload_token_hash', length: 64, nullable: true)]
+    private ?string $documentUploadTokenHash = null;
+
+    #[ORM\Column(name: 'document_upload_token_expires_at', type: Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $documentUploadTokenExpiresAt = null;
+
     // Agency Information
     #[ORM\Column(length: 100)]
     #[Assert\NotBlank(message: "Le nom de l'agence est obligatoire.")]
@@ -176,6 +182,28 @@ class Application
     public function setReference(string $reference): static
     {
         $this->reference = $reference;
+        return $this;
+    }
+
+    public function getDocumentUploadTokenHash(): ?string
+    {
+        return $this->documentUploadTokenHash;
+    }
+
+    public function setDocumentUploadTokenHash(?string $tokenHash): static
+    {
+        $this->documentUploadTokenHash = $tokenHash;
+        return $this;
+    }
+
+    public function getDocumentUploadTokenExpiresAt(): ?\DateTimeImmutable
+    {
+        return $this->documentUploadTokenExpiresAt;
+    }
+
+    public function setDocumentUploadTokenExpiresAt(?\DateTimeImmutable $expiresAt): static
+    {
+        $this->documentUploadTokenExpiresAt = $expiresAt;
         return $this;
     }
 

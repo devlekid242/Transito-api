@@ -33,9 +33,9 @@ class EnrollmentController extends AbstractController
         private ApplicationRepository $applicationRepository,
         private FileUploadService $fileUploadService,
         private ValidatorInterface $validator,
-        private string $publicDir,
         private CityRepository $cityRepository,
         private RateLimiterFactoryInterface $enrollmentIpLimiter,
+        private RateLimiterFactoryInterface $enrollmentUploadIpLimiter,
         private LoggerInterface $logger,
     ) {}
 
@@ -158,8 +158,12 @@ class EnrollmentController extends AbstractController
                 return $this->json(['success' => true], Response::HTTP_CREATED);
             }
 
+            $uploadToken = bin2hex(random_bytes(32));
+            $uploadTokenExpiresAt = new \DateTimeImmutable('+24 hours');
             $application = (new Application())
                 ->setReference($this->applicationRepository->generateReference())
+                ->setDocumentUploadTokenHash(hash('sha256', $uploadToken))
+                ->setDocumentUploadTokenExpiresAt($uploadTokenExpiresAt)
                 ->setAgencyName($dto->agencyName)
                 ->setLegalRepresentative($dto->legalRepresentative)
                 ->setEmail($dto->email)
@@ -175,6 +179,9 @@ class EnrollmentController extends AbstractController
 
             return $this->json([
                 'success' => true,
+                'applicationReference' => $application->getReference(),
+                'documentUploadToken' => $uploadToken,
+                'documentUploadExpiresAt' => $uploadTokenExpiresAt->format(\DateTimeInterface::ATOM),
             ], Response::HTTP_CREATED);
         } catch (\Throwable $exception) {
             $this->logger->error('Échec de la soumission publique d’une candidature partenaire.', [
@@ -221,52 +228,88 @@ class EnrollmentController extends AbstractController
      * Upload application documents.
      * This endpoint handles file uploads for partnership applications.
      */
-    #[Route('/{applicationId}/documents', name: 'api_public_enrollment_upload_documents', methods: ['POST'])]
-    public function uploadDocuments(int $applicationId, Request $request): JsonResponse
+    #[Route('/{reference}/documents', name: 'api_public_enrollment_upload_documents', methods: ['POST'])]
+    public function uploadDocuments(string $reference, Request $request): JsonResponse
     {
         try {
-            $application = $this->applicationRepository->find($applicationId);
-
-            if (!$application) {
-                return $this->json([
-                    'success' => false,
-                    'message' => 'Candidature introuvable',
-                ], Response::HTTP_NOT_FOUND);
+            $rateLimit = $this->enrollmentUploadIpLimiter
+                ->create($request->getClientIp() ?? 'unknown')
+                ->consume();
+            if (!$rateLimit->isAccepted()) {
+                return $this->json(
+                    ['success' => false, 'message' => 'Trop de tentatives. Réessayez plus tard.'],
+                    Response::HTTP_TOO_MANY_REQUESTS,
+                    ['Retry-After' => (string) max(1, $rateLimit->getRetryAfter()->getTimestamp() - time())],
+                );
             }
 
-            // Check if application is still pending
+            $uploadToken = $request->headers->get('X-Enrollment-Upload-Token');
+            if (!is_string($uploadToken) || preg_match('/\A[a-f0-9]{64}\z/D', $uploadToken) !== 1) {
+                return $this->json(['success' => false, 'message' => 'Jeton de téléversement requis.'], Response::HTTP_UNAUTHORIZED);
+            }
+
+            $application = $this->applicationRepository->findByReference($reference);
+            $storedHash = $application?->getDocumentUploadTokenHash();
+            $expiresAt = $application?->getDocumentUploadTokenExpiresAt();
+            if ($application === null
+                || $storedHash === null
+                || $expiresAt === null
+                || $expiresAt <= new \DateTimeImmutable()
+                || !hash_equals($storedHash, hash('sha256', $uploadToken))
+            ) {
+                return $this->json(['success' => false, 'message' => 'Candidature ou jeton introuvable.'], Response::HTTP_NOT_FOUND);
+            }
+
             if ($application->getStatus() !== 'PENDING') {
-                return $this->json([
-                    'success' => false,
-                    'message' => 'Impossible d\'ajouter des documents à une candidature qui n\'est pas en attente',
-                ], Response::HTTP_BAD_REQUEST);
+                return $this->json(['success' => false, 'message' => 'Cette candidature ne peut plus recevoir de documents.'], Response::HTTP_CONFLICT);
             }
 
-            // Handle file uploads
             $uploadedFiles = $request->files->all();
-            $documents = [];
+            $validFiles = [];
+            $totalSize = 0;
+            if (count($uploadedFiles) > 5) {
+                return $this->json(['success' => false, 'message' => 'Un maximum de cinq fichiers est autorisé.'], Response::HTTP_REQUEST_ENTITY_TOO_LARGE);
+            }
 
             foreach ($uploadedFiles as $key => $file) {
                 if ($file instanceof UploadedFile) {
-                    $document = $this->fileUploadService->uploadApplicationDocument(
-                        $file,
-                        $application,
-                        $request->request->get($key . '_type', 'AUTRE'),
-                        $request->request->get($key . '_name', $file->getClientOriginalName())
-                    );
-                    
-                    if ($document) {
-                        $documents[] = $document;
-                        $application->addDocument($document);
+                    $validation = $this->fileUploadService->validateFileUpload($file);
+                    if (!$validation['valid']) {
+                        return $this->json(['success' => false, 'message' => implode(' ', $validation['errors'])], Response::HTTP_UNPROCESSABLE_ENTITY);
                     }
+
+                    $totalSize += (int) $file->getSize();
+                    if ($totalSize > 20 * 1024 * 1024) {
+                        return $this->json(['success' => false, 'message' => 'La taille totale des fichiers dépasse la limite autorisée.'], Response::HTTP_REQUEST_ENTITY_TOO_LARGE);
+                    }
+
+                    $validFiles[$key] = $file;
                 }
             }
 
-            if (empty($documents)) {
-                return $this->json([
-                    'success' => false,
-                    'message' => 'Aucun fichier valide téléchargé',
-                ], Response::HTTP_BAD_REQUEST);
+            if ($validFiles === []) {
+                return $this->json(['success' => false, 'message' => 'Aucun fichier valide fourni.'], Response::HTTP_BAD_REQUEST);
+            }
+
+            $allowedTypes = array_keys($this->fileUploadService->getAllowedDocumentTypes());
+            foreach ($validFiles as $key => $file) {
+                $type = $request->request->get($key . '_type', 'AUTRE');
+                if (!is_string($type) || !in_array($type, $allowedTypes, true)) {
+                    return $this->json(['success' => false, 'message' => 'Type de document invalide.'], Response::HTTP_UNPROCESSABLE_ENTITY);
+                }
+            }
+
+            $documents = [];
+            foreach ($validFiles as $key => $file) {
+                $name = $request->request->get($key . '_name');
+                $document = $this->fileUploadService->uploadApplicationDocument(
+                    $file,
+                    $application,
+                    (string) $request->request->get($key . '_type', 'AUTRE'),
+                    is_string($name) ? $name : null,
+                );
+                $documents[] = $document;
+                $application->addDocument($document);
             }
 
             $this->em->persist($application);
@@ -276,21 +319,14 @@ class EnrollmentController extends AbstractController
                 'success' => true,
                 'message' => 'Documents téléchargés avec succès',
                 'data' => [
-                    'applicationId' => $application->getId(),
+                    'applicationReference' => $application->getReference(),
                     'documentsCount' => count($documents),
-                    'documents' => array_map(function($doc) {
-                        return [
-                            'id' => $doc->getId(),
-                            'name' => $doc->getName(),
-                            'type' => $doc->getType(),
-                            'originalFilename' => $doc->getOriginalFilename(),
-                            'url' => $doc->getUrl(),
-                        ];
-                    }, $documents),
                 ],
                 'timestamp' => (new \DateTime())->format(\DateTimeInterface::ATOM),
             ]);
 
+        } catch (\InvalidArgumentException $exception) {
+            return $this->json(['success' => false, 'message' => 'Le fichier fourni est invalide.'], Response::HTTP_UNPROCESSABLE_ENTITY);
         } catch (\Throwable $exception) {
             $this->logger->error('Échec du traitement des documents de candidature.', [
                 'exceptionClass' => $exception::class,

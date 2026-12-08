@@ -65,7 +65,7 @@ security:
         - { path: ^/api/public/cities/\d+/image$, methods: [GET], roles: PUBLIC_ACCESS }
         - { path: ^/api/public/enrollment$, methods: [POST], roles: PUBLIC_ACCESS }
         - { path: ^/api/public/enrollment/status/[^/]+$, methods: [GET], roles: PUBLIC_ACCESS }
-        - { path: ^/api/public/enrollment/\d+/documents$, methods: [POST], roles: PUBLIC_ACCESS }
+        - { path: ^/api/public/enrollment/[^/]+/documents$, methods: [POST], roles: PUBLIC_ACCESS }
         - { path: ^/api/public/enrollment/document-types$, methods: [GET], roles: PUBLIC_ACCESS }
         - { path: ^/api/public/enrollment/requirements$, methods: [GET], roles: PUBLIC_ACCESS }
         - { path: ^/api/public/contact$, methods: [POST], roles: PUBLIC_ACCESS }

@@ -26,6 +26,7 @@ parameters:
     transito.contact_notification_email: ''
     transito.enrollment.ip_limit: 3
     transito.city_image_storage_dir: '%kernel.project_dir%/var/uploads/cities'
+    transito.application_document_storage_dir: '%kernel.project_dir%/var/private/application-documents'
 
 services:
     # default configuration for services in *this* file
@@ -116,6 +117,10 @@ services:
     App\Controller\EnrollmentController:
         arguments:
             $enrollmentIpLimiter: '@limiter.enrollment_ip'
+            $enrollmentUploadIpLimiter: '@limiter.enrollment_upload_ip'
+    App\Service\FileUploadService:
+        arguments:
+            $storageDir: '%transito.application_document_storage_dir%'
 
     App\Service\Otp\TwilioWhatsAppOtpSender:
         arguments:

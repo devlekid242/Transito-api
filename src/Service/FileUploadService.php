@@ -5,75 +5,57 @@ namespace App\Service;
 use App\Entity\Application;
 use App\Entity\ApplicationDocument;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
-use Symfony\Component\String\Slugger\SluggerInterface;
 
-/**
- * File Upload Service for handling application document uploads.
- * Provides methods for uploading, processing, and managing application documents.
- */
 class FileUploadService
 {
     public function __construct(
-        private SluggerInterface $slugger,
-        private string $publicDir,
-        private string $uploadDir = 'uploads/applications',
-    ) {
-        $this->publicDir = $_ENV['PUBLIC_DIR'] ?? __DIR__ . '/../../public';
-    }
+        private readonly string $storageDir,
+        private readonly int $maxSizeBytes = 10 * 1024 * 1024,
+    ) {}
 
-    /**
-     * Upload an application document.
-     */
     public function uploadApplicationDocument(
         UploadedFile $file,
         Application $application,
         string $type = 'AUTRE',
         ?string $name = null
-    ): ?ApplicationDocument {
-        try {
-            // Generate unique filename
-            $originalFilename = $file->getClientOriginalName();
-            $safeFilename = $this->slugger->slug(pathinfo($originalFilename, PATHINFO_FILENAME));
-            $newFilename = $this->generateUniqueFilename($safeFilename, $file->guessExtension());
-
-            // Get file info
-            $mimeType = $file->getClientMimeType();
-            $fileSize = $file->getSize();
-            $sizeInKb = round($fileSize / 1024, 2);
-
-            // Create upload directory if it doesn't exist
-            $uploadPath = $this->publicDir . '/' . $this->uploadDir . '/' . date('Y/m/d');
-            if (!file_exists($uploadPath)) {
-                mkdir($uploadPath, 0777, true);
-            }
-
-            // Move the file
-            $fullPath = $uploadPath . '/' . $newFilename;
-            $file->move($uploadPath, $newFilename);
-
-            // Create ApplicationDocument entity
-            $document = new ApplicationDocument();
-            $document->setApplication($application);
-            $document->setName($name ?? $originalFilename);
-            $document->setType($type);
-            $document->setSize((string) $sizeInKb . ' KB');
-            $document->setMimeType($mimeType);
-            $document->setOriginalFilename($originalFilename);
-            $document->setFilePath($this->uploadDir . '/' . date('Y/m/d') . '/' . $newFilename);
-            $document->setUrl('/' . $this->uploadDir . '/' . date('Y/m/d') . '/' . $newFilename);
-
-            return $document;
-
-        } catch (\Exception $e) {
-            // Log error
-            error_log('File upload error: ' . $e->getMessage());
-            return null;
+    ): ApplicationDocument {
+        $validation = $this->validateFileUpload($file);
+        if (!$validation['valid']) {
+            throw new \InvalidArgumentException(implode(' ', $validation['errors']));
         }
+
+        $mimeType = $validation['mimeType'];
+        $extension = self::ALLOWED_MIME_TYPES[$mimeType];
+        $fileSize = (int) $file->getSize();
+        $relativeDirectory = date('Y/m/d');
+        $uploadPath = $this->storageDir . DIRECTORY_SEPARATOR
+            . str_replace('/', DIRECTORY_SEPARATOR, $relativeDirectory);
+
+        if (!is_dir($uploadPath) && !mkdir($uploadPath, 0700, true) && !is_dir($uploadPath)) {
+            throw new \RuntimeException('Unable to create private application document directory.');
+        }
+
+        $newFilename = bin2hex(random_bytes(32)) . '.' . $extension;
+        $fullPath = $uploadPath . DIRECTORY_SEPARATOR . $newFilename;
+        $file->move($uploadPath, $newFilename);
+        if (!chmod($fullPath, 0600)) {
+            throw new \RuntimeException('Unable to set private application document permissions.');
+        }
+
+        $originalFilename = substr($file->getClientOriginalName(), 0, 255);
+        $document = new ApplicationDocument();
+        $document->setApplication($application);
+        $document->setName(substr($name ?? $originalFilename, 0, 255));
+        $document->setType($type);
+        $document->setSize((string) $fileSize);
+        $document->setMimeType($mimeType);
+        $document->setOriginalFilename($originalFilename);
+        $document->setFilePath($relativeDirectory . '/' . $newFilename);
+        $document->setUrl('');
+
+        return $document;
     }
 
-    /**
-     * Upload multiple application documents.
-     */
     public function uploadMultipleApplicationDocuments(
         array $files,
         Application $application,
@@ -97,28 +79,16 @@ class FileUploadService
         return $documents;
     }
 
-    /**
-     * Delete an application document.
-     */
     public function deleteApplicationDocument(ApplicationDocument $document): bool
     {
-        try {
-            $filePath = $this->publicDir . '/' . $document->getFilePath();
-            
-            if (file_exists($filePath)) {
-                unlink($filePath);
-            }
-            
-            return true;
-        } catch (\Exception $e) {
-            error_log('File deletion error: ' . $e->getMessage());
+        $filePath = $this->getPrivateFilePath($document);
+        if ($filePath === null) {
             return false;
         }
+
+        return unlink($filePath);
     }
 
-    /**
-     * Delete all documents for an application.
-     */
     public function deleteAllApplicationDocuments(Application $application): int
     {
         $count = 0;
@@ -132,66 +102,60 @@ class FileUploadService
         return $count;
     }
 
-    /**
-     * Generate a unique filename to prevent conflicts.
-     */
-    private function generateUniqueFilename(string $filename, ?string $extension = null): string
+    public function getPrivateFilePath(ApplicationDocument $document): ?string
     {
-        $uniqueId = uniqid();
-        $timestamp = date('YmdHis');
-        
-        if ($extension) {
-            return $timestamp . '_' . $uniqueId . '_' . $filename . '.' . $extension;
+        $relativePath = $document->getFilePath();
+        $storageRoot = realpath($this->storageDir);
+        if ($relativePath === null || $relativePath === '' || $storageRoot === false) {
+            return null;
         }
-        
-        return $timestamp . '_' . $uniqueId . '_' . $filename;
+
+        $relativePath = str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $relativePath);
+        $fullPath = realpath($storageRoot . DIRECTORY_SEPARATOR . $relativePath);
+        if ($fullPath === false
+            || !str_starts_with($fullPath, $storageRoot . DIRECTORY_SEPARATOR)
+            || !is_file($fullPath)
+        ) {
+            return null;
+        }
+
+        return $fullPath;
     }
 
+    private const ALLOWED_MIME_TYPES = [
+        'application/pdf' => 'pdf',
+        'image/jpeg' => 'jpg',
+        'image/png' => 'png',
+    ];
+
     /**
-     * Validate file upload.
+     * @return array{valid: bool, errors: list<string>, mimeType: string}
      */
     public function validateFileUpload(UploadedFile $file): array
     {
         $errors = [];
-        $warnings = [];
-
-        // Check file size (max 10MB)
-        $maxSize = 10 * 1024 * 1024; // 10MB
-        if ($file->getSize() > $maxSize) {
-            $errors[] = 'Le fichier est trop grand (max 10MB)';
+        $size = $file->getSize();
+        if (!$file->isValid() || $size === false || $size <= 0) {
+            $errors[] = 'Le fichier téléversé est invalide.';
+        } elseif ($size > $this->maxSizeBytes) {
+            $errors[] = 'Le fichier dépasse la taille maximale autorisée.';
         }
 
-        // Check file extension
-        $allowedExtensions = ['pdf', 'jpg', 'jpeg', 'png', 'gif', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'];
-        $extension = strtolower($file->getClientOriginalExtension());
-        
-        if (!in_array($extension, $allowedExtensions, true)) {
-            $warnings[] = 'Type de fichier non recommandé: ' . $extension;
+        $mimeType = '';
+        if ($file->isValid() && is_file($file->getPathname())) {
+            $detectedMimeType = (new \finfo(FILEINFO_MIME_TYPE))->file($file->getPathname());
+            if (is_string($detectedMimeType)) {
+                $mimeType = $detectedMimeType;
+            }
         }
-
-        // Check MIME type
-        $allowedMimeTypes = [
-            'application/pdf',
-            'image/jpeg',
-            'image/png',
-            'image/gif',
-            'application/msword',
-            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-            'application/vnd.ms-excel',
-            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-            'application/vnd.ms-powerpoint',
-            'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-        ];
-        
-        $mimeType = $file->getClientMimeType();
-        if (!in_array($mimeType, $allowedMimeTypes, true)) {
-            $warnings[] = 'Type MIME non recommandé: ' . $mimeType;
+        if (!isset(self::ALLOWED_MIME_TYPES[$mimeType])) {
+            $errors[] = 'Le contenu du fichier doit être un PDF, JPEG ou PNG.';
         }
 
         return [
             'valid' => empty($errors),
             'errors' => $errors,
-            'warnings' => $warnings,
+            'mimeType' => $mimeType,
         ];
     }
 

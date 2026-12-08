@@ -16,6 +16,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\DependencyInjection\Container;
 use Symfony\Component\RateLimiter\LimiterInterface;
 use Symfony\Component\RateLimiter\RateLimit;
@@ -28,16 +29,31 @@ final class EnrollmentControllerTest extends TestCase
     public function testValidApplicationIsStoredAndReturnsCreatedResponse(): void
     {
         $entityManager = $this->createMock(EntityManagerInterface::class);
+        $storedApplication = null;
         $entityManager->expects(self::once())
             ->method('persist')
-            ->with(self::callback(static fn (Application $application): bool => $application->getCity() === 'Brazzaville'
-                && $application->getRoutesPlanned() === ['Brazzaville – Pointe-Noire']));
+            ->with(self::callback(static function (Application $application) use (&$storedApplication): bool {
+                $storedApplication = $application;
+                return $application->getCity() === 'Brazzaville'
+                    && $application->getRoutesPlanned() === ['Brazzaville – Pointe-Noire'];
+            }));
         $entityManager->expects(self::once())->method('flush');
 
         $response = $this->controller($entityManager)->submitApplication($this->request($this->validPayload()));
+        $payload = json_decode((string) $response->getContent(), true, 512, JSON_THROW_ON_ERROR);
 
         self::assertSame(201, $response->getStatusCode());
-        self::assertSame('{"success":true}', $response->getContent());
+        self::assertTrue($payload['success']);
+        self::assertMatchesRegularExpression('/\A[a-f0-9]{64}\z/', $payload['documentUploadToken']);
+        self::assertSame(
+            hash('sha256', $payload['documentUploadToken']),
+            $storedApplication->getDocumentUploadTokenHash(),
+        );
+        self::assertGreaterThan(
+            new \DateTimeImmutable(),
+            $storedApplication->getDocumentUploadTokenExpiresAt(),
+        );
+        self::assertSame($storedApplication->getReference(), $payload['applicationReference']);
     }
 
     #[DataProvider('invalidPayloads')]
@@ -119,6 +135,97 @@ final class EnrollmentControllerTest extends TestCase
         self::assertSame(429, $response->getStatusCode());
         self::assertTrue($response->headers->has('Retry-After'));
         self::assertSame(['203.0.113.25'], $limiter->consumedKeys);
+    }
+
+    public function testNumericApplicationIdWithoutUploadTokenIsRejectedBeforeLookup(): void
+    {
+        $applications = $this->createMock(ApplicationRepository::class);
+        $applications->expects(self::never())->method('findByReference');
+
+        $response = $this->controller(null, $applications)->uploadDocuments(
+            '123',
+            Request::create('/api/public/enrollment/123/documents', 'POST'),
+        );
+
+        self::assertSame(401, $response->getStatusCode());
+    }
+
+    public function testUnknownAndExpiredUploadTokensAreRejected(): void
+    {
+        $token = bin2hex(random_bytes(32));
+        $application = (new Application())
+            ->setDocumentUploadTokenHash(hash('sha256', 'another-token'))
+            ->setDocumentUploadTokenExpiresAt(new \DateTimeImmutable('+1 hour'));
+        $applications = $this->createMock(ApplicationRepository::class);
+        $applications->method('findByReference')->willReturn($application);
+        $request = Request::create('/api/public/enrollment/APP-REF/documents', 'POST', server: [
+            'HTTP_X_ENROLLMENT_UPLOAD_TOKEN' => $token,
+        ]);
+
+        $response = $this->controller(null, $applications)->uploadDocuments('APP-REF', $request);
+
+        self::assertSame(404, $response->getStatusCode());
+
+        $application->setDocumentUploadTokenHash(hash('sha256', $token))
+            ->setDocumentUploadTokenExpiresAt(new \DateTimeImmutable('-1 second'));
+        $response = $this->controller(null, $applications)->uploadDocuments('APP-REF', $request);
+
+        self::assertSame(404, $response->getStatusCode());
+    }
+
+    public function testValidUploadTokenAllowsDocumentsWithoutReturningPublicFileUrl(): void
+    {
+        $token = bin2hex(random_bytes(32));
+        $application = (new Application())
+            ->setReference('APP-REF')
+            ->setDocumentUploadTokenHash(hash('sha256', $token))
+            ->setDocumentUploadTokenExpiresAt(new \DateTimeImmutable('+1 hour'));
+        $applications = $this->createMock(ApplicationRepository::class);
+        $applications->expects(self::once())->method('findByReference')->with('APP-REF')->willReturn($application);
+        $tempPath = tempnam(sys_get_temp_dir(), 'enrollment-upload-');
+        self::assertNotFalse($tempPath);
+        file_put_contents($tempPath, '%PDF-1.4 test');
+        $uploadedFile = new UploadedFile($tempPath, 'legal.pdf', 'text/plain', null, true);
+
+        $document = (new \App\Entity\ApplicationDocument())
+            ->setName('legal.pdf')
+            ->setType('RCCM')
+            ->setSize('13')
+            ->setUrl('');
+        $uploadService = $this->createMock(FileUploadService::class);
+        $uploadService->expects(self::once())->method('validateFileUpload')->with($uploadedFile)->willReturn([
+            'valid' => true,
+            'errors' => [],
+            'mimeType' => 'application/pdf',
+        ]);
+        $uploadService->expects(self::once())->method('getAllowedDocumentTypes')->willReturn(['RCCM' => 'RCCM']);
+        $uploadService->expects(self::once())
+            ->method('uploadApplicationDocument')
+            ->with($uploadedFile, $application, 'RCCM', null)
+            ->willReturn($document);
+        $entityManager = $this->createMock(EntityManagerInterface::class);
+        $entityManager->expects(self::once())->method('persist')->with($application);
+        $entityManager->expects(self::once())->method('flush');
+
+        try {
+            $response = $this->controller($entityManager, $applications, null, null, null, $uploadService)
+                ->uploadDocuments('APP-REF', Request::create(
+                    '/api/public/enrollment/APP-REF/documents',
+                    'POST',
+                    ['document_type' => 'RCCM'],
+                    [],
+                    ['document' => $uploadedFile],
+                    ['HTTP_X_ENROLLMENT_UPLOAD_TOKEN' => $token],
+                ));
+        } finally {
+            @unlink($tempPath);
+        }
+
+        self::assertSame(200, $response->getStatusCode());
+        $payload = json_decode((string) $response->getContent(), true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame('APP-REF', $payload['data']['applicationReference']);
+        self::assertArrayNotHasKey('documents', $payload['data']);
+        self::assertSame(1, $payload['data']['documentsCount']);
     }
 
     public function testPendingDuplicateReturnsNeutralResponseWithoutStorage(): void
@@ -221,6 +328,7 @@ final class EnrollmentControllerTest extends TestCase
         ?CityRepository $cities = null,
         ?EnrollmentTestRateLimiterFactory $limiter = null,
         ?LoggerInterface $logger = null,
+        ?FileUploadService $fileUploadService = null,
     ): EnrollmentController {
         if ($cities === null) {
             $city = (new City())->setName('Brazzaville')->setIsActive(1);
@@ -232,11 +340,11 @@ final class EnrollmentControllerTest extends TestCase
             $entityManager ?? $this->createMock(EntityManagerInterface::class),
             $this->createMock(SerializerInterface::class),
             $applications ?? $this->createMock(ApplicationRepository::class),
-            $this->createMock(FileUploadService::class),
+            $fileUploadService ?? $this->createMock(FileUploadService::class),
             Validation::createValidatorBuilder()->enableAttributeMapping()->getValidator(),
-            'unused-public-dir',
             $cities,
             $limiter ?? new EnrollmentTestRateLimiterFactory(),
+            new EnrollmentTestRateLimiterFactory(),
             $logger ?? $this->createMock(LoggerInterface::class),
         );
         $controller->setContainer(new Container());

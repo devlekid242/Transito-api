@@ -544,8 +544,7 @@ class AdminApplicationController extends AbstractController
             'sizeInBytes' => (int) $document->getSize(),
             'mimeType' => $document->getMimeType(),
             'originalFilename' => $document->getOriginalFilename(),
-            'url' => $document->getUrl(),
-            'filePath' => $document->getFilePath(),
+            'url' => $this->generateUrl('api_admin_application_document_download', ['id' => $document->getId()]),
             'uploadedAt' => $document->getUploadedAt()?->format(\DateTimeInterface::ATOM),
         ];
     }

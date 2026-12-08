@@ -35,6 +35,10 @@ framework:
             policy: fixed_window
             limit: '%env(int:default:transito.enrollment.ip_limit:ENROLLMENT_IP_LIMIT)%'
             interval: '1 hour'
+        enrollment_upload_ip:
+            policy: fixed_window
+            limit: 5
+            interval: '1 hour'
 
     # Note that the session will be started ONLY if you read or write from it.
     session: true

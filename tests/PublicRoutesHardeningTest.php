@@ -45,4 +45,30 @@ final class PublicRoutesHardeningTest extends WebTestCase
 
         self::assertContains($client->getResponse()->getStatusCode(), [401, 403]);
     }
+
+    public function testApplicationDocumentEnumerationRequiresUploadToken(): void
+    {
+        $client = static::createClient();
+        $client->request('POST', '/api/public/enrollment/123/documents');
+
+        self::assertResponseStatusCodeSame(401);
+        self::assertStringNotContainsString('filePath', (string) $client->getResponse()->getContent());
+    }
+
+    public function testApplicationDocumentDownloadRouteRequiresAuthentication(): void
+    {
+        $client = static::createClient();
+        $client->request('GET', '/api/admin/application-documents/123/file');
+
+        self::assertContains($client->getResponse()->getStatusCode(), [401, 403]);
+    }
+
+    public function testGenericApiPlatformDocumentRoutesAreNotRegistered(): void
+    {
+        $client = static::createClient();
+        $routes = static::getContainer()->get('router')->getRouteCollection();
+
+        self::assertNull($routes->get('api_application_documents_list'));
+        self::assertNull($routes->get('api_application_documents_detail'));
+    }
 }
