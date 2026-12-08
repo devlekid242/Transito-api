@@ -485,8 +485,9 @@ final class PaymentSettlementServiceTest extends TestCase
         $statusCheck = null;
         $harness['wallet']->expects(self::once())
             ->method('creditForReservationPayment')
-            ->willReturnCallback(static function () use (&$statusCheck): void {
+            ->willReturnCallback(static function () use (&$statusCheck): array {
                 self::assertTrue($statusCheck->called, 'The provider status must be checked before wallet credit.');
+                return [];
             });
         $service = $this->createPawaPaySettlementService($harness, 'COMPLETED', 1250, 'XAF', 'MTN_MOMO_COG', $statusCheck);
         $event = new \App\Entity\PawaPayCallbackEvent($harness['log']->getReference(), 'COMPLETED', '{}');

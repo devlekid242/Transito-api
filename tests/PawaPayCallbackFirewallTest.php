@@ -67,6 +67,34 @@ PEM;
             $body,
         );
         self::assertResponseStatusCodeSame(401);
+        $unsignedError = (string) $client->getResponse()->getContent();
+        self::assertStringNotContainsString('242063456789', $unsignedError);
+        self::assertStringNotContainsString('fake-test-token', $unsignedError);
+        self::assertStringNotContainsString(self::PRIVATE_KEY, $unsignedError);
+
+        $headers = $this->signedHeaders($body);
+        $tamperedSignature = $headers['signature'];
+        $headers['signature'] = 'sig-pp=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==:';
+        $client->request(
+            'POST',
+            '/api/payments/pawapay/callback',
+            [],
+            [],
+            [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_HOST' => 'untrusted.example.test',
+                'HTTP_CONTENT_DIGEST' => $headers['content-digest'],
+                'HTTP_SIGNATURE_DATE' => $headers['signature-date'],
+                'HTTP_SIGNATURE' => $headers['signature'],
+                'HTTP_SIGNATURE_INPUT' => $headers['signature-input'],
+            ],
+            $body,
+        );
+        self::assertResponseStatusCodeSame(401);
+        $signatureError = (string) $client->getResponse()->getContent();
+        foreach (['242063456789', 'fake-test-token', self::PRIVATE_KEY, $tamperedSignature] as $sensitiveValue) {
+            self::assertStringNotContainsString($sensitiveValue, $signatureError);
+        }
 
         $headers = $this->signedHeaders($body);
         $client->request(
@@ -147,6 +175,7 @@ PEM;
             'country' => 'COG',
             'currency' => 'XAF',
             'depositId' => '4985d482-454d-4ebc-abc9-ad525eef21b6',
+            'payer' => ['accountDetails' => ['phoneNumber' => '242063456789']],
             'status' => 'COMPLETED',
         ], JSON_THROW_ON_ERROR);
     }
