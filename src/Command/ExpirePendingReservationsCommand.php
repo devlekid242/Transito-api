@@ -11,9 +11,11 @@ use App\Entity\Reservation;
 use App\Entity\Ticket;
 use App\Service\JobReportRecorder;
 use App\Service\MobileMoney\MobileMoneyGatewayFactory;
+use App\Service\MobileMoney\PawaPayGatewayFactory;
 use App\Service\MobileMoney\MobileMoneyStatus;
 use App\Service\NotificationBroadcastService;
 use App\Service\PaymentSettlementService;
+use App\Service\PawaPaySettlementService;
 use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Psr\Log\LoggerInterface;
@@ -34,6 +36,8 @@ final class ExpirePendingReservationsCommand extends Command
         private readonly NotificationBroadcastService $broadcaster,
         private readonly JobReportRecorder $recorder,
         private readonly MobileMoneyGatewayFactory $gatewayFactory,
+        private readonly PawaPayGatewayFactory $pawaPayGatewayFactory,
+        private readonly PawaPaySettlementService $pawaPaySettlement,
         private readonly PaymentSettlementService $paymentSettlement,
         private readonly LoggerInterface $logger,
         private readonly int $maxExpirationChecks,
@@ -84,9 +88,12 @@ final class ExpirePendingReservationsCommand extends Command
 
                 if ($paymentLog?->getStatus() === 'PENDING') {
                     try {
-                        $status = $this->gatewayFactory
-                            ->get((string) $paymentLog->getOperator())
-                            ->getCollectionStatus($paymentLog->getReference());
+                        $status = $paymentLog->getPaymentGateway() === 'pawapay'
+                            ? $this->pawaPayGatewayFactory->get((string) $paymentLog->getOperator())
+                                ->getCollectionStatus($paymentLog->getReference())
+                            : $this->gatewayFactory
+                                ->get((string) $paymentLog->getOperator())
+                                ->getCollectionStatus($paymentLog->getReference());
                     } catch (\Throwable $e) {
                         $attempts = $this->recordCheckAttempt($paymentLog, 'error', $e->getMessage());
                         $issues[] = [
@@ -109,7 +116,13 @@ final class ExpirePendingReservationsCommand extends Command
                     }
 
                     if (isset($status)) {
-                        if ($status->status === MobileMoneyStatus::SUCCESS || $status->status === MobileMoneyStatus::FAILED) {
+                        if ($status->status === MobileMoneyStatus::NEEDS_ATTENTION) {
+                            $this->pawaPaySettlement->markPaymentLogNeedsAttention(
+                                $paymentLog,
+                                'Statut inconnu pendant le contrôle final avant expiration.',
+                            );
+                            $unknown = true;
+                        } elseif ($status->status === MobileMoneyStatus::SUCCESS || $status->status === MobileMoneyStatus::FAILED) {
                             $paidAt = $this->reportedPaidAt($status) ?? new \DateTimeImmutable();
                             $rawResponse = json_encode([
                                 'source' => 'final_expiration_check',

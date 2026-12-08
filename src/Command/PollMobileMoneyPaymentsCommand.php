@@ -94,8 +94,10 @@ final class PollMobileMoneyPaymentsCommand extends Command
 
         $logs = $this->em->getRepository(PaymentLog::class)->createQueryBuilder('p')
             ->leftJoin('p.reservation', 'r')
-            ->where('((p.status = :pending AND p.createdAt >= :pendingThreshold) OR ((p.reservationExpiredAt >= :expiredThreshold OR (p.createdAt >= :expiredThreshold AND r.paymentStatus IN (:cancelledStatuses))) AND p.status IN (:expiredStatuses)))')
+            ->where('p.paymentGateway = :gateway')
+            ->andWhere('((p.status = :pending AND p.createdAt >= :pendingThreshold) OR ((p.reservationExpiredAt >= :expiredThreshold OR (p.createdAt >= :expiredThreshold AND r.paymentStatus IN (:cancelledStatuses))) AND p.status IN (:expiredStatuses)))')
             ->andWhere('(p.processedAt IS NULL OR p.processedAt <= :retryThreshold)')
+            ->setParameter('gateway', 'legacy')
             ->setParameter('pending', 'PENDING')
             ->setParameter('pendingThreshold', $pendingThreshold)
             ->setParameter('expiredThreshold', $expiredThreshold)
