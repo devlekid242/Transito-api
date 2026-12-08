@@ -479,6 +479,41 @@ final class PaymentSettlementServiceTest extends TestCase
         self::assertSame([], $harness['refundRequests']);
     }
 
+    public function testConfirmedPawaPayCompletedCallbackSettlesFromStoredSnapshot(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        $service = $this->createPawaPaySettlementService($harness, 'COMPLETED');
+        $event = new \App\Entity\PawaPayCallbackEvent($harness['log']->getReference(), 'COMPLETED', '{}');
+
+        self::assertSame('SUCCESS', $service->processCallback($event));
+        self::assertSame('paye', $harness['reservation']->getPaymentStatus());
+        self::assertSame('SUCCESS', $harness['log']->getStatus());
+        self::assertSame('processed', $event->getProcessingStatus());
+    }
+
+    public function testConfirmedPawaPayFailedCallbackDoesNotCreditAgency(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        $harness['wallet']->expects(self::never())->method('creditForReservationPayment');
+        $service = $this->createPawaPaySettlementService($harness, 'FAILED');
+        $event = new \App\Entity\PawaPayCallbackEvent($harness['log']->getReference(), 'FAILED', '{}');
+
+        self::assertSame('FAILED', $service->processCallback($event));
+        self::assertSame('echoue', $harness['reservation']->getPaymentStatus());
+        self::assertSame('FAILED', $harness['log']->getStatus());
+        self::assertSame([], $harness['refundRequests']);
+    }
+
+    public function testReconciliationSettlesOnlyProviderConfirmedCompletion(): void
+    {
+        $harness = $this->createHarness('en_attente');
+        $service = $this->createPawaPaySettlementService($harness, 'COMPLETED');
+
+        self::assertSame('SUCCESS', $service->reconcilePaymentLog($harness['log']));
+        self::assertSame('paye', $harness['reservation']->getPaymentStatus());
+        self::assertSame('SUCCESS', $harness['log']->getStatus());
+    }
+
     public function testLateSuccessCreatesOneRefundRequestWithoutCreditingOrReopeningReservation(): void
     {
         $harness = $this->createHarness('annule');
@@ -534,6 +569,8 @@ final class PaymentSettlementServiceTest extends TestCase
             $harness['auditLogger'],
             new RescheduleService($harness['entityManager'], $harness['wallet'], $harness['auditLogger'], new PricingService()),
             $this->createFactory($this->createGateway(new MobileMoneyStatus(MobileMoneyStatus::PENDING))),
+            $this->createPawaPayFactory(),
+            new \App\Service\MobileMoney\PawaPayFailureMessageMapper(),
             new \App\Service\MobileMoney\PaymentProviderResolver(),
             $this->createMock(\App\Service\MomoFeeService::class),
             $harness['service'],
@@ -594,6 +631,8 @@ final class PaymentSettlementServiceTest extends TestCase
             $this->createMock(NotificationBroadcastService::class),
             new JobReportRecorder($harness['entityManager']),
             $this->createFactory($gateway),
+            $this->createPawaPayFactory(),
+            $this->createPawaPaySettlementStub(),
             $harness['service'],
             new NullLogger(),
             3,
@@ -619,6 +658,8 @@ final class PaymentSettlementServiceTest extends TestCase
             $this->createMock(NotificationBroadcastService::class),
             new JobReportRecorder($harness['entityManager']),
             $this->createFactory($gateway),
+            $this->createPawaPayFactory(),
+            $this->createPawaPaySettlementStub(),
             $harness['service'],
             new NullLogger(),
             3,
@@ -652,6 +693,8 @@ final class PaymentSettlementServiceTest extends TestCase
             $this->createMock(NotificationBroadcastService::class),
             new JobReportRecorder($harness['entityManager']),
             $factory,
+            $this->createPawaPayFactory(),
+            $this->createPawaPaySettlementStub(),
             $harness['service'],
             new NullLogger(),
             2,
@@ -667,6 +710,8 @@ final class PaymentSettlementServiceTest extends TestCase
             $this->createMock(NotificationBroadcastService::class),
             new JobReportRecorder($harness['entityManager']),
             $factory,
+            $this->createPawaPayFactory(),
+            $this->createPawaPaySettlementStub(),
             $harness['service'],
             new NullLogger(),
             2,
@@ -1135,6 +1180,81 @@ final class PaymentSettlementServiceTest extends TestCase
         );
     }
 
+    private function createPawaPayFactory(): \App\Service\MobileMoney\PawaPayGatewayFactory
+    {
+        return new \App\Service\MobileMoney\PawaPayGatewayFactory(
+            [],
+            new \App\Service\MobileMoney\PaymentProviderResolver(),
+        );
+    }
+
+    private function createPawaPaySettlementStub(): \App\Service\PawaPaySettlementService
+    {
+        return (new \ReflectionClass(\App\Service\PawaPaySettlementService::class))
+            ->newInstanceWithoutConstructor();
+    }
+
+    private function createPawaPaySettlementService(array $harness, string $providerStatus): \App\Service\PawaPaySettlementService
+    {
+        $provider = \App\Enum\PaymentProvider::MTN_MOMO_COG;
+        $reference = \App\Service\MobileMoney\Uuid4Generator::generate();
+        $harness['log']->setOperator($provider->value)->setPaymentGateway('pawapay')->setReference($reference);
+        $data = [
+            'depositId' => $reference,
+            'status' => $providerStatus,
+            'amount' => '1250',
+            'currency' => 'XAF',
+            'country' => 'COG',
+            'payer' => [
+                'type' => 'MMO',
+                'accountDetails' => [
+                    'phoneNumber' => '242063456789',
+                    'provider' => $provider->value,
+                ],
+            ],
+        ];
+        if ($providerStatus === 'COMPLETED') {
+            $data['providerTransactionId'] = 'pawapay-provider-reference';
+        } else {
+            $data['failureReason'] = ['failureCode' => 'PAYMENT_NOT_APPROVED'];
+        }
+        $gateway = new \App\Service\MobileMoney\PawaPayGateway(
+            new \Symfony\Component\HttpClient\MockHttpClient([
+                new \Symfony\Component\HttpClient\Response\MockResponse(json_encode([
+                    'status' => 'FOUND',
+                    'data' => $data,
+                ], JSON_THROW_ON_ERROR)),
+            ]),
+            new \App\Service\MobileMoney\PaymentProviderResolver(),
+            new \App\Service\MobileMoney\PawaPayFailureMessageMapper(),
+            $provider->value,
+            'https://api.sandbox.pawapay.io',
+            'sandbox-token',
+            '',
+            '',
+        );
+        $providerResolver = new \App\Service\MobileMoney\PaymentProviderResolver();
+
+        return new \App\Service\PawaPaySettlementService(
+            $harness['entityManager'],
+            new \App\Service\MobileMoney\PawaPayGatewayFactory([$gateway], $providerResolver),
+            $harness['service'],
+            new \App\Service\PawaPayRescheduleSettlementService(
+                $harness['entityManager'],
+                new RescheduleService(
+                    $harness['entityManager'],
+                    $harness['wallet'],
+                    $harness['auditLogger'],
+                    new PricingService(),
+                ),
+                $harness['auditLogger'],
+            ),
+            new \App\Service\MobileMoney\PawaPayFailureMessageMapper(),
+            $harness['adminNotifications'],
+            new NullLogger(),
+        );
+    }
+
     private function createPaymentConfirmController(
         array $harness,
         MobileMoneyGatewayInterface $gateway,
@@ -1160,6 +1280,8 @@ final class PaymentSettlementServiceTest extends TestCase
             $harness['auditLogger'],
             new RescheduleService($harness['entityManager'], $harness['wallet'], $harness['auditLogger'], new PricingService()),
             $this->createFactory($gateway),
+            $this->createPawaPayFactory(),
+            new \App\Service\MobileMoney\PawaPayFailureMessageMapper(),
             new \App\Service\MobileMoney\PaymentProviderResolver(),
             $momoFeeService,
             $harness['service'],
