@@ -23,6 +23,9 @@ security:
         login:
             pattern: ^/api/login_check
             stateless: true
+            login_throttling:
+                max_attempts: 5
+                interval: '15 minutes'
             json_login:
                 check_path: /api/login_check
                 username_path: phoneNumber
@@ -53,8 +56,9 @@ security:
         - { path: ^/api/auth/request-otp$, methods: [POST], roles: PUBLIC_ACCESS }
         - { path: ^/api/auth/verify-otp$, methods: [POST], roles: PUBLIC_ACCESS }
         - { path: ^/api/auth/complete-profile$, methods: [POST], roles: PUBLIC_ACCESS }
-        - { path: ^/api(?:/docs(?:\.[^/]+)?)?$, methods: [GET, HEAD], roles: PUBLIC_ACCESS }
-        - { path: ^/api/contexts/[^/.]+(?:\.jsonld)?$, methods: [GET, HEAD], roles: PUBLIC_ACCESS }
+        - { path: ^/api/health$, methods: [GET], roles: PUBLIC_ACCESS }
+        - { path: ^/api/docs(?:\.[^/]+)?$, methods: [GET, HEAD], roles: ROLE_ADMIN }
+        - { path: ^/api/contexts/[^/.]+(?:\.jsonld)?$, methods: [GET, HEAD], roles: ROLE_ADMIN }
         # Routes publiques pour le site vitrine et l'enrôlement partenaires
         - { path: ^/api/faqs$, methods: [GET], roles: PUBLIC_ACCESS }
         - { path: ^/api/public/cities$, methods: [GET], roles: PUBLIC_ACCESS }

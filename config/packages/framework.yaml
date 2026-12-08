@@ -3,6 +3,14 @@ framework:
     secret: '%env(APP_SECRET)%'
 
     rate_limiter:
+        auth_login_identifier:
+            policy: fixed_window
+            limit: 5
+            interval: '15 minutes'
+        auth_login_ip:
+            policy: fixed_window
+            limit: 20
+            interval: '15 minutes'
         otp_phone_hourly:
             policy: fixed_window
             limit: '%env(int:default:transito.otp.phone_hourly_limit:OTP_PHONE_HOURLY_LIMIT)%'

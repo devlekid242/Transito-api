@@ -25,6 +25,8 @@ use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\DependencyInjection\Attribute\Autowire;
+use Symfony\Component\RateLimiter\RateLimiterFactoryInterface;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\DBAL\LockMode;
 
@@ -42,8 +44,17 @@ class AuthController extends AbstractController
         JWTTokenManagerInterface $jwtManager,
         RefreshTokenService $refreshTokenService,
         EntityManagerInterface $em,
-        AdminNotificationService $adminNotificationService
+        AdminNotificationService $adminNotificationService,
+        #[Autowire(service: 'limiter.auth_login_identifier')]
+        RateLimiterFactoryInterface $identifierLoginLimiter,
+        #[Autowire(service: 'limiter.auth_login_ip')]
+        RateLimiterFactoryInterface $ipLoginLimiter,
     ): JsonResponse {
+        $ipLimit = $ipLoginLimiter->create($request->getClientIp() ?? 'unknown')->consume();
+        if (!$ipLimit->isAccepted()) {
+            return $this->json(['message' => 'Trop de tentatives de connexion. Réessayez plus tard.'], Response::HTTP_TOO_MANY_REQUESTS);
+        }
+
         $payload = json_decode($request->getContent(), true);
         if (!is_array($payload)) {
             return $this->json(['message' => 'Payload JSON invalide.'], Response::HTTP_BAD_REQUEST);
@@ -56,6 +67,11 @@ class AuthController extends AbstractController
 
         if (!$identifier || !$password) {
             return $this->json(['message' => 'Identifiant (phoneNumber ou email) et password sont requis.'], Response::HTTP_BAD_REQUEST);
+        }
+
+        $identifierLimit = $identifierLoginLimiter->create(hash('sha256', strtolower((string) $identifier)))->consume();
+        if (!$identifierLimit->isAccepted()) {
+            return $this->json(['message' => 'Trop de tentatives de connexion. Réessayez plus tard.'], Response::HTTP_TOO_MANY_REQUESTS);
         }
 
         if (filter_var($identifier, FILTER_VALIDATE_EMAIL)) {

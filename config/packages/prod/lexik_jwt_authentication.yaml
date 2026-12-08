@@ -1,0 +1,6 @@
+lexik_jwt_authentication:
+    secret_key: '%env(resolve:JWT_PRIVATE_KEY_PATH)%'
+    public_key: '%env(resolve:JWT_PUBLIC_KEY_PATH)%'
+    pass_phrase: '%env(JWT_PASSPHRASE)%'
+    encoder:
+        signature_algorithm: RS256
