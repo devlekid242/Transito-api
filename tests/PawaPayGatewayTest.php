@@ -38,6 +38,9 @@ final class PawaPayGatewayTest extends TestCase
 
         self::assertSame('POST', $captured[2][0]);
         self::assertSame('https://api.sandbox.pawapay.io/v2/deposits', $captured[2][1]);
+        foreach ($captured as [, $url]) {
+            self::assertSame('api.sandbox.pawapay.io', parse_url($url, PHP_URL_HOST));
+        }
         $body = json_decode($captured[2][2]['body'], true, 512, JSON_THROW_ON_ERROR);
         self::assertSame('10938', $body['amount']);
         self::assertSame('XAF', $body['currency']);
@@ -200,6 +203,27 @@ final class PawaPayGatewayTest extends TestCase
             '',
             '',
         );
+    }
+
+    public function testRedirectCannotSendRequestsToAnotherHost(): void
+    {
+        $requests = [];
+        $client = new MockHttpClient(function (string $method, string $url, array $options) use (&$requests): MockResponse {
+            $requests[] = [$method, $url, $options];
+            return new MockResponse('', [
+                'http_code' => 302,
+                'response_headers' => ['Location: https://api.pawapay.io/v2/predict-provider'],
+            ]);
+        });
+
+        try {
+            $this->gateway($client)->predictProvider('242063456789');
+            self::fail('A redirect response must not be followed.');
+        } catch (MobileMoneyException) {
+            self::assertCount(1, $requests);
+            self::assertSame('api.sandbox.pawapay.io', parse_url($requests[0][1], PHP_URL_HOST));
+            self::assertSame(0, $requests[0][2]['max_redirects']);
+        }
     }
 
     private function gateway(MockHttpClient $client): PawaPayGateway

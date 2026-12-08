@@ -67,7 +67,7 @@ PEM;
         self::assertFalse($verifier->verify('POST', $this->headers(), $this->body(), 1714668412));
 
         $tamperedHeaders = $this->headers();
-        $tamperedHeaders['content-digest'] = 'sha-512=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==:';
+        $tamperedHeaders['content-digest'][10] = $tamperedHeaders['content-digest'][10] === 'A' ? 'B' : 'A';
         self::assertFalse($verifier->verify('POST', $tamperedHeaders, $this->body(), 1714668352));
 
         $tamperedHeaders = $this->headers();
@@ -91,6 +91,66 @@ PEM;
             'https://api.pawapay.io',
             'sandbox-token',
         );
+    }
+
+    public function testSignatureRequiresPawaPayLabelAlgorithmAndCoveredDigest(): void
+    {
+        $verifier = $this->verifier();
+        $headers = $this->headers();
+
+        $withoutDigestCoverage = $headers;
+        $withoutDigestCoverage['signature-input'] = str_replace('"content-digest" ', '', $headers['signature-input']);
+        self::assertFalse($verifier->verify('POST', $withoutDigestCoverage, $this->body(), 1714668352));
+
+        $wrongLabel = $headers;
+        $wrongLabel['signature-input'] = str_replace('sig-pp=', 'other=', $headers['signature-input']);
+        $wrongLabel['signature'] = str_replace('sig-pp=', 'other=', $headers['signature']);
+        self::assertFalse($verifier->verify('POST', $wrongLabel, $this->body(), 1714668352));
+
+        $wrongAlgorithm = $headers;
+        $wrongAlgorithm['signature-input'] = str_replace(
+            'ecdsa-p256-sha256',
+            'rsa-pss-sha512',
+            $headers['signature-input'],
+        );
+        self::assertFalse($verifier->verify('POST', $wrongAlgorithm, $this->body(), 1714668352));
+    }
+
+    public function testPublicKeyCacheKeysDifferByBaseUrl(): void
+    {
+        $method = new \ReflectionMethod(PawaPayPublicKeyProvider::class, 'cacheKeyForBaseUrl');
+        $method->setAccessible(true);
+
+        self::assertNotSame(
+            $method->invoke(null, 'https://api.sandbox.pawapay.io'),
+            $method->invoke(null, 'https://api.pawapay.io'),
+        );
+    }
+
+    public function testPublicKeyFetchDoesNotFollowRedirectOffSandbox(): void
+    {
+        $requests = [];
+        $provider = new PawaPayPublicKeyProvider(
+            new MockHttpClient(function (string $method, string $url, array $options) use (&$requests): MockResponse {
+                $requests[] = [$method, $url, $options];
+                return new MockResponse('', [
+                    'http_code' => 302,
+                    'response_headers' => ['Location: https://api.pawapay.io/v2/public-key/http'],
+                ]);
+            }),
+            new ArrayAdapter(),
+            'https://api.sandbox.pawapay.io',
+            'sandbox-token',
+        );
+
+        try {
+            $provider->keysFor('UNKNOWN');
+            self::fail('A redirected public-key request must fail closed.');
+        } catch (\App\Service\MobileMoney\PawaPayPublicKeyFetchException) {
+            self::assertCount(1, $requests);
+            self::assertSame('api.sandbox.pawapay.io', parse_url($requests[0][1], PHP_URL_HOST));
+            self::assertSame(0, $requests[0][2]['max_redirects']);
+        }
     }
 
     public function testDuplicateSignedCallbacksAreStoredOnce(): void

@@ -10,7 +10,7 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 final class PawaPayPublicKeyProvider
 {
-    private const CACHE_KEY = 'pawapay_public_keys_sandbox_v1';
+    private const CACHE_KEY_PREFIX = 'pawapay_public_keys_v2_';
     private const REFRESH_INTERVAL_SECONDS = 300;
     private const MAX_KEY_AGE_SECONDS = 86400;
 
@@ -38,7 +38,7 @@ final class PawaPayPublicKeyProvider
     /** @return array<string, string> */
     public function keysFor(?string $requestedKeyId): array
     {
-        $item = $this->cache->getItem(self::CACHE_KEY);
+        $item = $this->cache->getItem(self::cacheKeyForBaseUrl($this->baseUrl));
         $state = $item->isHit() && is_array($item->get()) ? $item->get() : [];
         $keys = is_array($state['keys'] ?? null) ? $state['keys'] : [];
         $fetchedAt = (int) ($state['fetchedAt'] ?? 0);
@@ -95,5 +95,10 @@ final class PawaPayPublicKeyProvider
         }
 
         return $keys;
+    }
+
+    private static function cacheKeyForBaseUrl(string $baseUrl): string
+    {
+        return self::CACHE_KEY_PREFIX . hash('sha256', rtrim($baseUrl, '/'));
     }
 }

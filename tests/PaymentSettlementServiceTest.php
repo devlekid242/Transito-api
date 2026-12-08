@@ -482,7 +482,13 @@ final class PaymentSettlementServiceTest extends TestCase
     public function testConfirmedPawaPayCompletedCallbackSettlesFromStoredSnapshot(): void
     {
         $harness = $this->createHarness('en_attente');
-        $service = $this->createPawaPaySettlementService($harness, 'COMPLETED');
+        $statusCheck = null;
+        $harness['wallet']->expects(self::once())
+            ->method('creditForReservationPayment')
+            ->willReturnCallback(static function () use (&$statusCheck): void {
+                self::assertTrue($statusCheck->called, 'The provider status must be checked before wallet credit.');
+            });
+        $service = $this->createPawaPaySettlementService($harness, 'COMPLETED', 1250, 'XAF', 'MTN_MOMO_COG', $statusCheck);
         $event = new \App\Entity\PawaPayCallbackEvent($harness['log']->getReference(), 'COMPLETED', '{}');
 
         self::assertSame('SUCCESS', $service->processCallback($event));
@@ -502,6 +508,21 @@ final class PaymentSettlementServiceTest extends TestCase
         self::assertSame('echoue', $harness['reservation']->getPaymentStatus());
         self::assertSame('FAILED', $harness['log']->getStatus());
         self::assertSame([], $harness['refundRequests']);
+    }
+
+    public function testPawaPayCallbackAmountMismatchRequiresAttentionWithoutCredit(): void
+    {
+        $this->assertPawaPayMismatchRequiresAttention(1249, 'XAF', 'MTN_MOMO_COG');
+    }
+
+    public function testPawaPayCallbackCurrencyMismatchRequiresAttentionWithoutCredit(): void
+    {
+        $this->assertPawaPayMismatchRequiresAttention(1250, 'ZMW', 'MTN_MOMO_COG');
+    }
+
+    public function testPawaPayCallbackProviderMismatchRequiresAttentionWithoutCredit(): void
+    {
+        $this->assertPawaPayMismatchRequiresAttention(1250, 'XAF', 'AIRTEL_COG');
     }
 
     public function testReconciliationSettlesOnlyProviderConfirmedCompletion(): void
@@ -1194,22 +1215,29 @@ final class PaymentSettlementServiceTest extends TestCase
             ->newInstanceWithoutConstructor();
     }
 
-    private function createPawaPaySettlementService(array $harness, string $providerStatus): \App\Service\PawaPaySettlementService
-    {
+    private function createPawaPaySettlementService(
+        array $harness,
+        string $providerStatus,
+        int $providerAmount = 1250,
+        string $providerCurrency = 'XAF',
+        string $providerCode = 'MTN_MOMO_COG',
+        ?\stdClass &$statusCheck = null,
+    ): \App\Service\PawaPaySettlementService {
+        $statusCheck ??= (object) ['called' => false];
         $provider = \App\Enum\PaymentProvider::MTN_MOMO_COG;
         $reference = \App\Service\MobileMoney\Uuid4Generator::generate();
         $harness['log']->setOperator($provider->value)->setPaymentGateway('pawapay')->setReference($reference);
         $data = [
             'depositId' => $reference,
             'status' => $providerStatus,
-            'amount' => '1250',
-            'currency' => 'XAF',
+            'amount' => (string) $providerAmount,
+            'currency' => $providerCurrency,
             'country' => 'COG',
             'payer' => [
                 'type' => 'MMO',
                 'accountDetails' => [
                     'phoneNumber' => '242063456789',
-                    'provider' => $provider->value,
+                    'provider' => $providerCode,
                 ],
             ],
         ];
@@ -1219,12 +1247,13 @@ final class PaymentSettlementServiceTest extends TestCase
             $data['failureReason'] = ['failureCode' => 'PAYMENT_NOT_APPROVED'];
         }
         $gateway = new \App\Service\MobileMoney\PawaPayGateway(
-            new \Symfony\Component\HttpClient\MockHttpClient([
-                new \Symfony\Component\HttpClient\Response\MockResponse(json_encode([
+            new \Symfony\Component\HttpClient\MockHttpClient(function () use ($data, $statusCheck): \Symfony\Component\HttpClient\Response\MockResponse {
+                $statusCheck->called = true;
+                return new \Symfony\Component\HttpClient\Response\MockResponse(json_encode([
                     'status' => 'FOUND',
                     'data' => $data,
-                ], JSON_THROW_ON_ERROR)),
-            ]),
+                ], JSON_THROW_ON_ERROR));
+            }),
             new \App\Service\MobileMoney\PaymentProviderResolver(),
             new \App\Service\MobileMoney\PawaPayFailureMessageMapper(),
             $provider->value,
@@ -1253,6 +1282,22 @@ final class PaymentSettlementServiceTest extends TestCase
             $harness['adminNotifications'],
             new NullLogger(),
         );
+    }
+
+    private function assertPawaPayMismatchRequiresAttention(int $amount, string $currency, string $provider): void
+    {
+        $harness = $this->createHarness('en_attente');
+        $harness['wallet']->expects(self::never())->method('creditForReservationPayment');
+        $harness['adminNotifications']->expects(self::once())
+            ->method('notifyEvent')
+            ->with('Dépôt PawaPay à vérifier', self::anything(), 'PAWAPAY_NEEDS_ATTENTION', self::anything());
+        $service = $this->createPawaPaySettlementService($harness, 'COMPLETED', $amount, $currency, $provider);
+        $event = new \App\Entity\PawaPayCallbackEvent($harness['log']->getReference(), 'COMPLETED', '{}');
+
+        self::assertSame('NEEDS_ATTENTION', $service->processCallback($event));
+        self::assertSame('NEEDS_ATTENTION', $harness['log']->getStatus());
+        self::assertSame('en_attente', $harness['reservation']->getPaymentStatus());
+        self::assertSame('needs_attention', $event->getProcessingStatus());
     }
 
     private function createPaymentConfirmController(
