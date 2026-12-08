@@ -124,7 +124,7 @@ class PromoController extends AbstractController
             if ($bps === null) {
                 throw new \LogicException('Le pourcentage du code promo est absent.');
             }
-            $discount = XafAmount::multiplyDivide($amount, $bps, 10000, true);
+            $discount = XafAmount::multiplyDivide($amount, $bps, 10000, false);
         } else {
             $fixedAmount = $promo->getDiscountAmountXaf();
             if ($fixedAmount === null) {

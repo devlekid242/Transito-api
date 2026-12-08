@@ -1,0 +1,5 @@
+# Run from the API project directory. Keep these schedules versioned with the app.
+* * * * * cd /srv/transito/Transito-api && php bin/console transito:momo:poll-payments --env=prod
+* * * * * cd /srv/transito/Transito-api && php bin/console transito:bookings:expire-pending --env=prod
+* * * * * cd /srv/transito/Transito-api && php bin/console transito:pawapay:reconcile --env=prod
+* * * * * cd /srv/transito/Transito-api && php bin/console transito:reschedules:expire-quotes --env=prod

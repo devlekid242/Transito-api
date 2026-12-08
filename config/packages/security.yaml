@@ -45,6 +45,7 @@ security:
             user_checker: App\Security\AgentStatusUserChecker
 
     access_control:
+        - { path: ^/api/payments/pawapay/callback$, methods: [POST], roles: PUBLIC_ACCESS }
         - { path: ^/api/login_check$, methods: [POST], roles: PUBLIC_ACCESS }
         - { path: ^/api/auth/register$, methods: [POST], roles: PUBLIC_ACCESS }
         - { path: ^/api/auth/login$, methods: [POST], roles: PUBLIC_ACCESS }

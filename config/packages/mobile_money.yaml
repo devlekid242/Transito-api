@@ -20,6 +20,12 @@ parameters:
 
     transito.payment_webhook_secret: '%env(TRANSITO_PAYMENT_WEBHOOK_SECRET)%'
     transito.mobile_money.request_timeout_seconds: 5
+    transito.pawapay.base_url: 'https://api.sandbox.pawapay.io'
+    transito.pawapay.api_token: ''
+    transito.pawapay.private_key: ''
+    transito.pawapay.key_id: ''
+    transito.pawapay.callback_url: ''
+    transito.pawapay.request_timeout_seconds: 10
 
 services:
     _defaults:
@@ -69,6 +75,44 @@ services:
             $mtnBaseUrl: '%momo.base_url%'
             $mtnTargetEnvironment: '%momo.target_environment%'
             $mtnCurrency: '%momo.currency%'
+
+    App\Service\MobileMoney\PawaPayGateway.mtn:
+        class: App\Service\MobileMoney\PawaPayGateway
+        arguments:
+            $provider: MTN_MOMO_COG
+            $baseUrl: '%env(default:transito.pawapay.base_url:PAWAPAY_BASE_URL)%'
+            $apiToken: '%env(default:transito.pawapay.api_token:PAWAPAY_API_TOKEN)%'
+            $privateKeyPem: '%env(default:transito.pawapay.private_key:PAWAPAY_SIGNATURE_PRIVATE_KEY)%'
+            $keyId: '%env(default:transito.pawapay.key_id:PAWAPAY_SIGNATURE_KEY_ID)%'
+            $requestTimeoutSeconds: '%env(float:default:transito.pawapay.request_timeout_seconds:PAWAPAY_REQUEST_TIMEOUT_SECONDS)%'
+        tags: ['app.pawapay_gateway']
+
+    App\Service\MobileMoney\PawaPayGateway.airtel:
+        class: App\Service\MobileMoney\PawaPayGateway
+        arguments:
+            $provider: AIRTEL_COG
+            $baseUrl: '%env(default:transito.pawapay.base_url:PAWAPAY_BASE_URL)%'
+            $apiToken: '%env(default:transito.pawapay.api_token:PAWAPAY_API_TOKEN)%'
+            $privateKeyPem: '%env(default:transito.pawapay.private_key:PAWAPAY_SIGNATURE_PRIVATE_KEY)%'
+            $keyId: '%env(default:transito.pawapay.key_id:PAWAPAY_SIGNATURE_KEY_ID)%'
+            $requestTimeoutSeconds: '%env(float:default:transito.pawapay.request_timeout_seconds:PAWAPAY_REQUEST_TIMEOUT_SECONDS)%'
+        tags: ['app.pawapay_gateway']
+
+    App\Service\MobileMoney\PawaPayGatewayFactory:
+        arguments:
+            $gateways: !tagged_iterator app.pawapay_gateway
+
+    App\Service\MobileMoney\PawaPayFailureMessageMapper: ~
+
+    App\Service\MobileMoney\PawaPayPublicKeyProvider:
+        arguments:
+            $cache: '@cache.app'
+            $baseUrl: '%env(default:transito.pawapay.base_url:PAWAPAY_BASE_URL)%'
+            $apiToken: '%env(default:transito.pawapay.api_token:PAWAPAY_API_TOKEN)%'
+
+    App\Service\MobileMoney\PawaPayCallbackVerifier:
+        arguments:
+            $callbackUrl: '%env(default:transito.pawapay.callback_url:PAWAPAY_CALLBACK_URL)%'
 
     App\Command\PollMobileMoneyPaymentsCommand:
         arguments:

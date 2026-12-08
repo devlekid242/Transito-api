@@ -11,6 +11,7 @@ parameters:
     default_name: 'Tansico Partenariats'
     transito.payment_expiration.max_checks: 3
     transito.payment_poll.expired_window_minutes: 1440
+    transito.payment_gateway: 'legacy'
     transito.payment_confirm.cooldown_seconds: 4
     transito.payment_confirm.user_limit: 20
     transito.payout.stale_pending_minutes: 30
@@ -98,6 +99,7 @@ services:
         arguments:
             $paymentConfirmUserLimiter: '@limiter.payment_confirm_user'
             $confirmCooldownSeconds: '%env(int:default:transito.payment_confirm.cooldown_seconds:PAYMENT_CONFIRM_COOLDOWN_SECONDS)%'
+            $paymentGateway: '%env(default:transito.payment_gateway:PAYMENT_GATEWAY)%'
 
     App\Controller\PublicContactMessageController:
         arguments:
