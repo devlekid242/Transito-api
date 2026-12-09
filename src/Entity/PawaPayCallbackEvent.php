@@ -16,6 +16,7 @@ class PawaPayCallbackEvent
 {
     public const STATUS_PENDING = 'pending';
     public const STATUS_FAILED = 'failed';
+    public const STATUS_PROCESSING = 'processing';
     public const STATUS_PROCESSED = 'processed';
     public const STATUS_NEEDS_ATTENTION = 'needs_attention';
 

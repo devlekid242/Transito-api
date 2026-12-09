@@ -93,6 +93,7 @@ services:
     App\Command\PawaPayProcessCallbacksCommand:
         arguments:
             $maxAttempts: '%env(int:default:transito.pawapay.callback_max_attempts:PAWAPAY_CALLBACK_MAX_ATTEMPTS)%'
+            $stopFile: '%kernel.project_dir%/var/pawapay-worker.stop'
 
     App\Command\PollMobileMoneyPayoutsCommand:
         arguments:

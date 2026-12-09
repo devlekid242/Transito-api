@@ -45,10 +45,33 @@ event table. The callback endpoint verifies the signature and stores the raw
 event, then responds immediately. The worker confirms the deposit with the
 Merchant API before settling it.
 
-Symfony Messenger is not installed. Run the callback worker under Supervisor
-and schedule the bounded reconciliation/expiry jobs with cron; examples are in
-[`crontab.example`](./crontab.example) and
-[`supervisor-pawapay.conf`](./supervisor-pawapay.conf).
+Symfony Messenger is not installed. The callback worker has two supported
+operating modes:
+
+1. Alwaysdata monitored service, relaunching after each bounded run:
+
+   ```sh
+   php $HOME/www/Transito-api/bin/console transito:pawapay:process-callbacks --time-limit=3600 --sleep=2 --env=prod --no-debug
+   ```
+
+2. If no monitored service is available, a scheduled task every minute:
+
+   ```sh
+   php $HOME/www/Transito-api/bin/console transito:pawapay:process-callbacks --time-limit=55 --sleep=2 --env=prod --no-debug
+   ```
+
+The worker checks `var/pawapay-worker.stop` before each event. Creating that
+file requests a clean stop after the current event; the worker removes the file
+before exiting with code 0. The command does not require `pcntl`.
+
+The worker atomically claims an event before processing it. A second worker
+cannot process the same event concurrently, and the payment settlement remains
+idempotent. In the scheduled mode, configure the scheduler to skip a new run
+when the previous execution is still active.
+
+Schedule bounded reconciliation/expiry jobs with cron; examples are in
+[`crontab.example`](./crontab.example). The Supervisor example is retained
+for the monitored-service mode.
 
 The real-provider PHPUnit test is skipped unless `PAWAPAY_SANDBOX_TEST=1`.
 It uses the documented Congo sandbox test numbers (`242063456789` for MTN

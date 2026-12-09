@@ -124,15 +124,26 @@ runs `transito:ops:check`. Review its exit status before enabling traffic.
 
 ## 7. Callback worker
 
-Create an Alwaysdata monitored service that restarts on exit. Use this exact
-command from `$HOME/transito/Transito-api`:
+Use one of these two modes.
+
+**Monitored service:** create an Alwaysdata monitored service that restarts on
+exit. Use this exact command:
 
 ```sh
-php bin/console transito:pawapay:process-callbacks --sleep=2 --time-limit=3600 --memory-limit=128M --env=prod --no-debug
+php $HOME/www/Transito-api/bin/console transito:pawapay:process-callbacks --time-limit=3600 --sleep=2 --env=prod --no-debug
 ```
 
-The worker processes the current event before honoring SIGTERM, then exits
-successfully at its time or memory limit so the supervisor can restart it.
+**Scheduled fallback:** if no monitored service is available, run this command
+every minute and configure Alwaysdata to skip a new execution while the previous
+one is still running:
+
+```sh
+php $HOME/www/Transito-api/bin/console transito:pawapay:process-callbacks --time-limit=55 --sleep=2 --env=prod --no-debug
+```
+
+The worker exits successfully at its time or memory limit, when the queue is
+empty, or when `var/pawapay-worker.stop` exists. It finishes the current event,
+removes the stop file, and exits with code 0. It does not require `pcntl`.
 
 ## 8. Scheduled jobs
 

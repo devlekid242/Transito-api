@@ -17,6 +17,7 @@ use Symfony\Component\Console\Tester\CommandTester;
 final class PawaPayProcessCallbacksCommandTest extends KernelTestCase
 {
     private EntityManagerInterface $em;
+    private string $stopFile;
 
     protected function setUp(): void
     {
@@ -29,6 +30,15 @@ final class PawaPayProcessCallbacksCommandTest extends KernelTestCase
             $schemaTool->dropSchema([$metadata]);
         }
         $schemaTool->createSchema([$metadata]);
+        $this->stopFile = sys_get_temp_dir().'/transito-pawapay-worker-'.bin2hex(random_bytes(8)).'.stop';
+    }
+
+    protected function tearDown(): void
+    {
+        if (is_file($this->stopFile)) {
+            unlink($this->stopFile);
+        }
+        parent::tearDown();
     }
 
     public function testTimeLimitAndMemoryLimitExitSuccessfully(): void
@@ -107,20 +117,19 @@ final class PawaPayProcessCallbacksCommandTest extends KernelTestCase
         self::assertStringNotContainsString('sensitive provider detail', $tester->getDisplay());
     }
 
-    public function testSigtermFinishesCurrentEventAndExitsSuccessfully(): void
+    public function testStopFileFinishesCurrentEventAndExitsSuccessfully(): void
     {
         $event = new PawaPayCallbackEvent('term-retry', 'COMPLETED', '{}');
         $this->em->persist($event);
         $this->em->flush();
 
-        $command = null;
         $settlement = $this->createMock(PawaPayCallbackSettlementInterface::class);
         $settlement->expects(self::once())
             ->method('processCallback')
-            ->willReturnCallback(function (PawaPayCallbackEvent $callback) use (&$command): string {
+            ->willReturnCallback(function (PawaPayCallbackEvent $callback): string {
                 $callback->markProcessed();
                 $this->em->flush();
-                $command->handleSignal(15);
+                touch($this->stopFile);
                 return 'COMPLETED';
             });
         $command = $this->command($settlement);
@@ -134,6 +143,67 @@ final class PawaPayProcessCallbacksCommandTest extends KernelTestCase
         self::assertSame(
             PawaPayCallbackEvent::STATUS_PROCESSED,
             $this->em->getConnection()->fetchOne("SELECT processing_status FROM pawapay_callback_events WHERE deposit_id = 'term-retry'"),
+        );
+        self::assertFileDoesNotExist($this->stopFile);
+    }
+
+    public function testExistingStopFileIsRemovedBeforeProcessingAnyEvent(): void
+    {
+        $event = new PawaPayCallbackEvent('stop-before-event', 'COMPLETED', '{}');
+        $this->em->persist($event);
+        $this->em->flush();
+        touch($this->stopFile);
+
+        $settlement = $this->createMock(PawaPayCallbackSettlementInterface::class);
+        $settlement->expects(self::never())->method('processCallback');
+        $tester = new CommandTester($this->command($settlement));
+
+        self::assertSame(0, $tester->execute([
+            '--time-limit' => '3600',
+            '--sleep' => '0',
+            '--memory-limit' => '128M',
+        ]));
+        self::assertFileDoesNotExist($this->stopFile);
+        self::assertSame(
+            PawaPayCallbackEvent::STATUS_PENDING,
+            $this->em->getConnection()->fetchOne("SELECT processing_status FROM pawapay_callback_events WHERE deposit_id = 'stop-before-event'"),
+        );
+    }
+
+    public function testSecondWorkerDoesNotProcessAnEventClaimedByTheFirst(): void
+    {
+        $event = new PawaPayCallbackEvent('single-processing', 'COMPLETED', '{}');
+        $this->em->persist($event);
+        $this->em->flush();
+
+        $settlement = $this->createMock(PawaPayCallbackSettlementInterface::class);
+        $settlement->expects(self::once())
+            ->method('processCallback')
+            ->willReturnCallback(function (PawaPayCallbackEvent $callback) use ($settlement): string {
+                self::assertSame(
+                    PawaPayCallbackEvent::STATUS_PROCESSING,
+                    $this->em->getConnection()->fetchOne("SELECT processing_status FROM pawapay_callback_events WHERE deposit_id = 'single-processing'"),
+                );
+                $secondTester = new CommandTester($this->command($settlement));
+                self::assertSame(0, $secondTester->execute([
+                    '--time-limit' => '1',
+                    '--sleep' => '0',
+                    '--memory-limit' => '128M',
+                ]));
+                $callback->markProcessed();
+                $this->em->flush();
+                return 'COMPLETED';
+            });
+
+        $tester = new CommandTester($this->command($settlement));
+        self::assertSame(0, $tester->execute([
+            '--time-limit' => '1',
+            '--sleep' => '0',
+            '--memory-limit' => '128M',
+        ]));
+        self::assertSame(
+            PawaPayCallbackEvent::STATUS_PROCESSED,
+            $this->em->getConnection()->fetchOne("SELECT processing_status FROM pawapay_callback_events WHERE deposit_id = 'single-processing'"),
         );
     }
 
@@ -178,6 +248,7 @@ final class PawaPayProcessCallbacksCommandTest extends KernelTestCase
             $logger ?? $this->createMock(LoggerInterface::class),
             new JobReportRecorder($this->em),
             $maxAttempts,
+            $this->stopFile,
         );
     }
 

@@ -12,7 +12,6 @@ use Doctrine\ORM\EntityManagerInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
-use Symfony\Component\Console\Command\SignalableCommandInterface;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -21,9 +20,10 @@ use Symfony\Component\Console\Output\OutputInterface;
     name: 'transito:pawapay:process-callbacks',
     description: 'Vérifie et traite les callbacks PawaPay stockés en base.'
 )]
-final class PawaPayProcessCallbacksCommand extends Command implements SignalableCommandInterface
+final class PawaPayProcessCallbacksCommand extends Command
 {
     private bool $stopRequested = false;
+    private readonly string $stopFile;
 
     public function __construct(
         private readonly EntityManagerInterface $em,
@@ -31,7 +31,9 @@ final class PawaPayProcessCallbacksCommand extends Command implements Signalable
         private readonly LoggerInterface $logger,
         private readonly JobReportRecorder $recorder,
         private readonly int $maxAttempts = 5,
+        ?string $stopFile = null,
     ) {
+        $this->stopFile = $stopFile ?? dirname(__DIR__, 2).'/var/pawapay-worker.stop';
         parent::__construct();
     }
 
@@ -46,6 +48,7 @@ final class PawaPayProcessCallbacksCommand extends Command implements Signalable
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
+        $this->stopRequested = false;
         $limit = filter_var($input->getOption('limit'), FILTER_VALIDATE_INT);
         $sleep = filter_var($input->getOption('sleep'), FILTER_VALIDATE_INT);
         $timeLimit = filter_var($input->getOption('time-limit'), FILTER_VALIDATE_INT);
@@ -60,10 +63,11 @@ final class PawaPayProcessCallbacksCommand extends Command implements Signalable
         $maxAttempts = max(1, $this->maxAttempts);
         $this->recorder->heartbeat($totals);
 
-        while (!$this->stopRequested
-            && microtime(true) - $startedAt < $timeLimit
-            && memory_get_usage(true) < $memoryLimit
-        ) {
+        while (!$this->stopRequested) {
+            if ($this->shouldStop($startedAt, $timeLimit, $memoryLimit)) {
+                break;
+            }
+
             $events = $this->em->getRepository(PawaPayCallbackEvent::class)->createQueryBuilder('event')
                 ->where('event.processingStatus IN (:statuses)')
                 ->andWhere('(event.nextAttemptAt IS NULL OR event.nextAttemptAt <= :now)')
@@ -87,11 +91,12 @@ final class PawaPayProcessCallbacksCommand extends Command implements Signalable
 
             foreach ($events as $event) {
                 /** @var PawaPayCallbackEvent $event */
-                if ($this->stopRequested) {
+                if ($this->shouldStop($startedAt, $timeLimit, $memoryLimit)) {
                     break;
                 }
-                $event->recordAttempt();
-                $this->em->flush();
+                if (!$this->claimEvent($event)) {
+                    continue;
+                }
                 try {
                     $status = $this->settlement->processCallback($event);
                     ++$totals['processed'];
@@ -123,7 +128,7 @@ final class PawaPayProcessCallbacksCommand extends Command implements Signalable
                 }
                 $this->recorder->heartbeat($totals);
                 $this->em->clear(PawaPayCallbackEvent::class);
-                if (microtime(true) - $startedAt >= $timeLimit || memory_get_usage(true) >= $memoryLimit) {
+                if ($this->shouldStop($startedAt, $timeLimit, $memoryLimit)) {
                     break;
                 }
             }
@@ -139,14 +144,53 @@ final class PawaPayProcessCallbacksCommand extends Command implements Signalable
         return Command::SUCCESS;
     }
 
-    public function getSubscribedSignals(): array
+    private function claimEvent(PawaPayCallbackEvent $event): bool
     {
-        return [defined('SIGTERM') ? SIGTERM : 15];
+        $id = $event->getId();
+        if ($id === null) {
+            throw new \LogicException('Le callback doit être persisté avant son traitement.');
+        }
+
+        $claimed = $this->em->getConnection()->executeStatement(
+            'UPDATE pawapay_callback_events
+             SET processing_status = :processing,
+                 attempt_count = attempt_count + 1
+             WHERE id = :id
+               AND processing_status IN (:pending, :failed)
+               AND (next_attempt_at IS NULL OR next_attempt_at <= :now)',
+            [
+                'processing' => PawaPayCallbackEvent::STATUS_PROCESSING,
+                'id' => $id,
+                'pending' => PawaPayCallbackEvent::STATUS_PENDING,
+                'failed' => PawaPayCallbackEvent::STATUS_FAILED,
+                'now' => (new \DateTimeImmutable())->format('Y-m-d H:i:s'),
+            ],
+        );
+        if ($claimed !== 1) {
+            return false;
+        }
+
+        $this->em->refresh($event);
+        return true;
     }
 
-    public function handleSignal(int $signal, int|false $previousExitCode = 0): int|false
+    private function shouldStop(float $startedAt, int $timeLimit, int $memoryLimit): bool
     {
-        $this->stopRequested = true;
+        if (microtime(true) - $startedAt >= $timeLimit
+            || memory_get_usage(true) >= $memoryLimit
+        ) {
+            $this->stopRequested = true;
+            return true;
+        }
+
+        if (is_file($this->stopFile)) {
+            if (!unlink($this->stopFile)) {
+                throw new \RuntimeException('Impossible de supprimer le fichier d’arrêt du worker PawaPay.');
+            }
+            $this->stopRequested = true;
+            return true;
+        }
+
         return false;
     }
 
