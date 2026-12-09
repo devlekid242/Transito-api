@@ -81,10 +81,20 @@ final class PawaPayGateway implements MobileMoneyGatewayInterface
             throw new MobileMoneyException(sprintf('La configuration PawaPay de %s ne garantit pas les montants XAF sans décimales.', $provider));
         }
 
-        $minimum = $this->configuredAmount($depositConfiguration['minTransactionLimit'] ?? null);
-        $maximum = $this->configuredAmount($depositConfiguration['maxTransactionLimit'] ?? null);
+        $minimum = $this->configuredAmount(
+            $depositConfiguration['minAmount'] ?? $depositConfiguration['minTransactionLimit'] ?? null,
+            true,
+        );
+        $maximum = $this->configuredAmount(
+            $depositConfiguration['maxAmount'] ?? $depositConfiguration['maxTransactionLimit'] ?? null,
+            false,
+        );
         if ($minimum === null || $maximum === null || $minimum > $maximum) {
-            throw new MobileMoneyException(sprintf('Les limites de dépôt PawaPay sont invalides pour %s.', $provider));
+            throw new MobileMoneyException(sprintf(
+                'Les limites de dépôt PawaPay sont invalides pour %s (clés reçues : %s).',
+                $provider,
+                implode(', ', array_keys($depositConfiguration)),
+            ));
         }
         if ($amount < $minimum || $amount > $maximum) {
             throw new PawaPayRejectedException(
@@ -94,24 +104,11 @@ final class PawaPayGateway implements MobileMoneyGatewayInterface
         }
 
         $availability = $this->requestJson('GET', '/v2/availability?country=COG&operationType=DEPOSIT');
-        $providerStatus = null;
-        foreach ($availability as $country) {
-            if (($country['country'] ?? null) !== 'COG') {
-                continue;
-            }
-            foreach ($country['providers'] ?? [] as $availableProvider) {
-                if (($availableProvider['provider'] ?? null) !== $provider) {
-                    continue;
-                }
-                foreach ($availableProvider['operationTypes'] ?? [] as $operation) {
-                    if (($operation['operationType'] ?? null) === 'DEPOSIT') {
-                        $providerStatus = strtoupper((string) ($operation['status'] ?? ''));
-                    }
-                }
-            }
-        }
+        $providerStatus = $this->depositStatusFromAvailability($availability, $provider);
 
-        if ($providerStatus === null || $providerStatus === 'CLOSED') {
+        // Seul un CLOSED explicite bloque. Si la réponse est inattendue ou le fournisseur absent,
+        // PawaPay refusera lui-même la demande s'il est réellement fermé.
+        if ($providerStatus === 'CLOSED') {
             throw new PawaPayRejectedException(
                 'PROVIDER_TEMPORARILY_UNAVAILABLE',
                 $this->failureMessages->message('PROVIDER_TEMPORARILY_UNAVAILABLE'),
@@ -263,14 +260,22 @@ final class PawaPayGateway implements MobileMoneyGatewayInterface
         throw new MobileMoneyException('Les décaissements PawaPay ne sont pas inclus dans cette phase.');
     }
 
-    private function configuredAmount(mixed $value): ?int
+    private function configuredAmount(mixed $value, bool $roundUp): ?int
     {
-        if ((!is_string($value) && !is_int($value)) || !preg_match('/^\d+$/D', (string) $value)) {
+        if (!is_string($value) && !is_int($value)) {
             return null;
         }
+        if (!preg_match('/^(\d+)(?:\.(\d+))?$/D', trim((string) $value), $m)) {
+            return null;
+        }
+        $integer = filter_var($m[1], FILTER_VALIDATE_INT);
+        if ($integer === false) {
+            return null;
+        }
+        $hasFraction = isset($m[2]) && trim($m[2], '0') !== '';
 
-        $amount = filter_var((string) $value, FILTER_VALIDATE_INT);
-        return $amount === false ? null : $amount;
+        // Minimum arrondi vers le haut, maximum vers le bas : jamais plus permissif que PawaPay.
+        return ($roundUp && $hasFraction) ? $integer + 1 : $integer;
     }
 
     /** @param array<string, mixed>|null $payload
@@ -282,8 +287,7 @@ final class PawaPayGateway implements MobileMoneyGatewayInterface
         ?array $payload = null,
         bool $signed = false,
         bool $returnRejectedResponse = false,
-    ): array
-    {
+    ): array {
         if ($this->apiToken === '') {
             throw new MobileMoneyException('Le jeton API PawaPay sandbox n’est pas configuré.');
         }
@@ -339,6 +343,33 @@ final class PawaPayGateway implements MobileMoneyGatewayInterface
         }
 
         return $data;
+    }
+
+    /** @param array<string, mixed>|list<mixed> $availability */
+    private function depositStatusFromAvailability(array $availability, string $provider): ?string
+    {
+        foreach ($availability as $country) {
+            if (!is_array($country) || ($country['country'] ?? null) !== 'COG') {
+                continue;
+            }
+            foreach ($country['providers'] ?? [] as $candidate) {
+                if (!is_array($candidate) || ($candidate['provider'] ?? null) !== $provider) {
+                    continue;
+                }
+                // operationTypes : liste d'objets {operationType, status}, ou objet indexé par type.
+                foreach ($candidate['operationTypes'] ?? [] as $key => $operation) {
+                    if (!is_array($operation)) {
+                        continue;
+                    }
+                    $type = $operation['operationType'] ?? (is_string($key) ? $key : null);
+                    if ($type === 'DEPOSIT' && isset($operation['status'])) {
+                        return strtoupper((string) $operation['status']);
+                    }
+                }
+            }
+        }
+
+        return null;
     }
 
     /** @return array<string, string> */
