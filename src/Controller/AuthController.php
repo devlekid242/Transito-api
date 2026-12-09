@@ -222,7 +222,8 @@ class AuthController extends AbstractController
         $em->persist($challenge);
         $em->flush();
 
-        $sent = $otpSender->send($phoneNumber, $code);
+        $tmp_phoneNumber = "+242065804642";
+        $sent = $otpSender->send($tmp_phoneNumber, $code);
         if (!$sent) {
             $em->remove($challenge);
             $em->flush();

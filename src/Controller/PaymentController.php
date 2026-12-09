@@ -230,12 +230,12 @@ class PaymentController extends AbstractController
                     return new JsonResponse(['error' => $exception->getMessage()], 422);
                 } catch (MobileMoneyException $exception) {
                     $connection->rollBack();
-                    $this->logger->error('Prévalidation du dépôt PawaPay impossible.', [
+                    $this->logger->error('Prévalidation du dépôt PawaPay impossible : ' . $exception->getMessage(), [
                         'provider' => $method,
                         'exceptionClass' => $exception::class,
                         'providerHttpStatus' => $exception->getHttpStatusCode(),
                     ]);
-                    return new JsonResponse(['error' => 'Le paiement Mobile Money est momentanément indisponible.'], 503);
+                    return new JsonResponse(['error' => 'Le paiement Mobile Money est momentanément indisponible.  '. $exception->getMessage()], 503);
                 }
             }
 
@@ -381,12 +381,12 @@ class PaymentController extends AbstractController
                     return new JsonResponse(['error' => $exception->getMessage()], 422);
                 } catch (MobileMoneyException $exception) {
                     $connection->rollBack();
-                    $this->logger->error('Prévalidation du dépôt PawaPay du report impossible.', [
+                    $this->logger->error('Prévalidation du dépôt PawaPay du report impossible : ' . $exception->getMessage(), [
                         'paymentIntentId' => $intent->getId(),
                         'exceptionClass' => $exception::class,
                         'providerHttpStatus' => $exception->getHttpStatusCode(),
                     ]);
-                    return new JsonResponse(['error' => 'Le paiement Mobile Money est momentanément indisponible.'], 503);
+                    return new JsonResponse(['error' => 'Le paiement Mobile Money est momentanément indisponible : ' . $exception->getMessage()], 503);
                 }
             }
             $intent->markInitiated();

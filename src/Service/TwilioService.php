@@ -63,7 +63,13 @@ class TwilioService
             return true;
         } catch (\Throwable $e) {
             if ($this->logger) {
-                $this->logger->error('Twilio WhatsApp message could not be sent.');
+                $this->logger->error(
+                    'Twilio WhatsApp message could not be sent: {error} (code {code})',
+                    [
+                        'error' => $e->getMessage(),
+                        'code'  => $e->getCode(),
+                    ]
+                );
             }
             return false;
         }
