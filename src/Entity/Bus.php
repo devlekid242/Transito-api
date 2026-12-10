@@ -75,6 +75,23 @@ use Symfony\Component\Validator\Constraints as Assert;
 )]
 class Bus
 {
+    /**
+     * Dispositions possibles : « sièges à gauche de l'allée + sièges à droite ».
+     * 2+1 : bus VIP | 2+2 : standard | 3+1 : coaster | 3+2 : grand modèle (ex. Yutong 55 places)
+     */
+    public const SEAT_LAYOUTS = ['2+1', '2+2', '3+1', '3+2'];
+
+    /** Équipements proposés à bord (clés stables, les libellés sont gérés côté interface). */
+    public const AMENITIES = [
+        'wifi',
+        'climatisation',
+        'ventilation',
+        'toilettes',
+        'television',
+        'prises_usb',
+        'sieges_inclinables',
+    ];
+
     #[ORM\Id]
     #[ORM\GeneratedValue]
     #[ORM\Column]
@@ -102,6 +119,17 @@ class Bus
     #[Assert\Choice(choices: ['VIP', 'Classique'], message: "La catégorie de bus choisie est invalide.")]
     #[Groups(['bus:read', 'bus:write', 'trip:read'])]
     private string $category = 'Classique';
+
+    #[ORM\Column(name: 'seat_layout', length: 10, options: ['default' => '2+2'])]
+    #[Assert\Choice(choices: self::SEAT_LAYOUTS, message: "La disposition des sièges est invalide.")]
+    #[Groups(['bus:read', 'bus:write', 'trip:read'])]
+    private string $seatLayout = '2+2';
+
+    /** @var string[] */
+    #[ORM\Column(type: Types::JSON, options: ['default' => '[]'])]
+    #[Assert\All([new Assert\Choice(choices: self::AMENITIES, message: "Équipement inconnu : {{ value }}.")])]
+    #[Groups(['bus:read', 'bus:write', 'trip:read'])]
+    private array $amenities = [];
 
     #[ORM\Column(length: 30, options: ['default' => 'disponible'])]
     #[Assert\Choice(choices: ['disponible', 'maintenance', 'hors_service'], message: "Le statut du bus est invalide.")]
@@ -188,6 +216,72 @@ class Bus
     {
         $this->category = $category;
         return $this;
+    }
+
+    public function getSeatLayout(): string
+    {
+        return $this->seatLayout;
+    }
+
+    public function setSeatLayout(string $seatLayout): static
+    {
+        $this->seatLayout = in_array($seatLayout, self::SEAT_LAYOUTS, true) ? $seatLayout : '2+2';
+        return $this;
+    }
+
+    /** @return string[] */
+    public function getAmenities(): array
+    {
+        return $this->amenities;
+    }
+
+    /** @param string[] $amenities */
+    public function setAmenities(array $amenities): static
+    {
+        // Ne garde que les équipements connus, sans doublon, dans l'ordre de la liste de référence.
+        $this->amenities = array_values(array_intersect(self::AMENITIES, $amenities));
+        return $this;
+    }
+
+    /** @return int[] [places à gauche de l'allée, places à droite] */
+    private function getSeatColumns(): array
+    {
+        [$left, $right] = array_map('intval', explode('+', $this->seatLayout));
+        return [$left, $right];
+    }
+
+    /**
+     * Plan du bus pour les applications.
+     * Numérotation par colonne, dans le sens de la longueur : la colonne A va de l'avant
+     * à l'arrière (A1, A2…), puis la colonne B, etc. Les places sont numérotées 1..capacité
+     * dans cet ordre (A1 = 1, A2 = 2…, B1 = rangées + 1…).
+     *
+     * @return array{layout:string,leftColumns:int,rightColumns:int,rows:int,columns:string[],numbering:string}
+     */
+    #[Groups(['bus:read', 'trip:read'])]
+    public function getSeatMap(): array
+    {
+        [$left, $right] = $this->getSeatColumns();
+        $perRow = $left + $right;
+        $capacity = max(0, (int) $this->capacity);
+
+        return [
+            'layout' => $this->seatLayout,
+            'leftColumns' => $left,
+            'rightColumns' => $right,
+            'rows' => $capacity > 0 ? (int) ceil($capacity / $perRow) : 0,
+            'columns' => array_map(static fn (int $i): string => chr(65 + $i), range(0, $perRow - 1)),
+            'numbering' => 'column',
+        ];
+    }
+
+    /** Étiquette d'une place (ex. 14 → « B3 » sur un bus de 11 rangées). */
+    public function getSeatLabel(int $seatNumber): string
+    {
+        $rows = max(1, $this->getSeatMap()['rows']);
+        $index = max(0, $seatNumber - 1);
+
+        return chr(65 + intdiv($index, $rows)) . (($index % $rows) + 1);
     }
 
     public function getStatus(): string

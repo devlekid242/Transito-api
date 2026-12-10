@@ -132,6 +132,8 @@ class BusController extends AbstractController
         $bus->setBrand($data['brand'] ?? null);
         $bus->setModel($data['model'] ?? null);
         $bus->setColor($data['color'] ?? null);
+        $bus->setSeatLayout($this->sanitizeSeatLayout($data['seatLayout'] ?? null));
+        $bus->setAmenities($this->sanitizeAmenities($data['amenities'] ?? []));
         $bus->setAcquisitionDate($this->parseDate($data['acquisitionDate'] ?? null));
         $bus->setMileage(isset($data['mileage']) && $data['mileage'] !== '' ? (int)$data['mileage'] : null);
         $bus->setLastMaintenanceDate($this->parseDate($data['lastMaintenanceDate'] ?? null));
@@ -205,6 +207,12 @@ class BusController extends AbstractController
         }
         if (array_key_exists('color', $data)) {
             $bus->setColor($data['color'] ?? null);
+        }
+        if (array_key_exists('seatLayout', $data) && $data['seatLayout'] !== null) {
+            $bus->setSeatLayout($this->sanitizeSeatLayout($data['seatLayout']));
+        }
+        if (array_key_exists('amenities', $data)) {
+            $bus->setAmenities($this->sanitizeAmenities($data['amenities']));
         }
         if (array_key_exists('acquisitionDate', $data)) {
             $bus->setAcquisitionDate($this->parseDate($data['acquisitionDate'] ?? null));
@@ -310,6 +318,22 @@ class BusController extends AbstractController
     {
         $status = trim((string)$status);
         return in_array($status, self::ALLOWED_STATUSES, true) ? $status : 'disponible';
+    }
+
+    private function sanitizeSeatLayout(?string $layout): string
+    {
+        $layout = trim((string)$layout);
+        return in_array($layout, Bus::SEAT_LAYOUTS, true) ? $layout : '2+2';
+    }
+
+    /** @return string[] */
+    private function sanitizeAmenities(mixed $amenities): array
+    {
+        if (!is_array($amenities)) {
+            return [];
+        }
+
+        return array_values(array_filter($amenities, 'is_string'));
     }
 
     private function parseDate(?string $value): ?\DateTimeInterface
