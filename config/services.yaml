@@ -137,5 +137,10 @@ services:
 
     App\Service\Otp\OtpSenderInterface: '@App\Service\Otp\ConfiguredOtpSender'
 
+
+    App\Service\Otp\DevelopmentOtpJournalSender:
+        arguments:
+            $environment: '%env(TWILIO_WHATSAPP_ENV)%'
+
     # add more service definitions when explicit configuration is needed
     # please note that last definitions always *replace* previous ones
