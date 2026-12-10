@@ -154,7 +154,7 @@ final class PaymentSettlementService
                     }
                 }
                 if ($refundRequest && $refundRequest->getStatus() !== RefundRequest::STATUS_PENDING) {
-                    $log->setProviderPaidAt($paidAt)->setLatePaymentRefund(true);
+                    $log->setProviderPaidAt(\DateTime::createFromImmutable($paidAt))->setLatePaymentRefund(true);
                     $reservation->setPaymentStatusUnknown(false);
                     $this->em->persist($log);
                     $this->em->persist($reservation);
@@ -189,7 +189,7 @@ final class PaymentSettlementService
                 $notifyLateRefund = $log->getLateRefundNotifiedAt() === null;
 
                 $log->setStatus('REFUND_PENDING')
-                    ->setProviderPaidAt($paidAt)
+                    ->setProviderPaidAt(\DateTime::createFromImmutable($paidAt))
                     ->setExpirationStatusUnknown(false)
                     ->setLatePaymentRefund(true);
                 $reservation->setPaymentStatusUnknown(false);
@@ -235,9 +235,10 @@ final class PaymentSettlementService
                 throw new \RuntimeException('Reservation is not eligible for payment confirmation.');
             }
 
+            $providerPaidAt = \DateTime::createFromImmutable($paidAt);
             $this->stateTransitions->transitionReservationPayment($reservation, 'paye');
             $reservation->setPaymentStatusUnknown(false);
-            $log->setStatus('SUCCESS')->setProviderPaidAt($paidAt);
+            $log->setStatus('SUCCESS')->setProviderPaidAt($providerPaidAt);
             $this->em->persist($reservation);
             $this->em->persist($log);
             $this->walletService->creditForReservationPayment($reservation);
