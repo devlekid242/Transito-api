@@ -101,7 +101,7 @@ services:
 
     App\Service\Otp\ConfiguredOtpSender:
         arguments:
-            $environment: '%env(OTP_ENV)%'
+            $environment: '%env(TWILIO_WHATSAPP_ENV)%'
             $deliveryMode: '%env(default:transito.otp.delivery_mode:OTP_DELIVERY_MODE)%'
             $testRedirectPhone: '%env(default:transito.otp.test_redirect_phone:OTP_TEST_REDIRECT_PHONE)%'
 
@@ -126,6 +126,7 @@ services:
 
     App\Service\Otp\TwilioWhatsAppOtpSender:
         arguments:
+            $environment: '%env(TWILIO_WHATSAPP_ENV)%'
             $authenticationTemplateSid: '%env(default:transito.otp.authentication_template_sid:TWILIO_OTP_AUTH_TEMPLATE_SID)%'
 
     App\Service\Otp\OtpRequestLimiter:
