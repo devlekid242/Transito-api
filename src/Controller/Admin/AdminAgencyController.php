@@ -281,7 +281,7 @@ class AdminAgencyController extends AbstractController
         } catch (\Throwable $e) {
             return $this->json([
                 'success' => false,
-                'message' => "Erreur lors de la création de l'agence et du compte administrateur",
+                'message' => "Erreur lors de la création de l'agence et du compte administrateur" . ($e->getMessage() ? ": " . $e->getMessage() : "")  ,
             ], Response::HTTP_INTERNAL_SERVER_ERROR);
         }
 
