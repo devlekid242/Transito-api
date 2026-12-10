@@ -40,8 +40,8 @@ services:
             $twilioAccountSid: '%env(TWILIO_ACCOUNT_SID)%'
             $twilioAuthToken: '%env(TWILIO_AUTH_TOKEN)%'
             $twilioWhatsAppFrom: '%env(TWILIO_WHATSAPP_FROM)%'
-            $environment: '%kernel.environment%'
-    
+            $defaultWhatsAppProvider: '%env(MESSAGING_PROVIDER_WHATSAPP)%'
+            $defaultSmsProvider: '%env(MESSAGING_PROVIDER_SMS)%'
 
     # makes classes in src/ available to be used as services
     # this creates a service per class whose id is the fully-qualified class name

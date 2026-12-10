@@ -17,7 +17,7 @@ use App\Service\Otp\OtpRequestLimiter;
 use App\Service\Otp\OtpSenderInterface;
 use App\Service\Otp\PhoneNumberNormalizer;
 use App\Service\RefreshTokenService;
-use App\Service\TwilioService;
+use App\Service\Messaging\MessagingProviderFactory;
 use Lexik\Bundle\JWTAuthenticationBundle\Services\JWTTokenManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -366,6 +366,30 @@ class AuthController extends AbstractController
         return in_array($role, $user->getRoles(), true);
     }
 
+    /**
+     * Envoie un code OTP en tentant d'abord le WhatsApp (provider configuré
+     * via MESSAGING_PROVIDER_WHATSAPP), puis en repliant automatiquement sur
+     * le SMS (MESSAGING_PROVIDER_SMS) si le WhatsApp échoue ou n'est pas
+     * configuré. Permet de rester disponible même si un des deux canaux
+     * (ou un des deux providers) tombe en panne.
+     */
+    private function sendOtpCode(MessagingProviderFactory $messagingProviderFactory, string $phoneNumber, string $message): bool
+    {
+        try {
+            if ($messagingProviderFactory->getWhatsAppSender()->sendWhatsApp($phoneNumber, $message)) {
+                return true;
+            }
+        } catch (\Throwable) {
+            // On tente le SMS en secours ci-dessous.
+        }
+
+        try {
+            return $messagingProviderFactory->getSmsSender()->sendSms($phoneNumber, $message);
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
     #[Route('/refresh', name: 'api_auth_refresh', methods: ['POST'])]
     public function refresh(
         Request $request,
@@ -405,7 +429,7 @@ class AuthController extends AbstractController
         Request $request,
         UserRepository $userRepository,
         EntityManagerInterface $em,
-        TwilioService $twilioService
+        MessagingProviderFactory $messagingProviderFactory
     ): JsonResponse {
         $payload = json_decode($request->getContent(), true);
         if (!is_array($payload)) {
@@ -432,7 +456,11 @@ class AuthController extends AbstractController
         $em->flush();
 
         $message = sprintf("Votre code de récupération Transito est : %s (valable 15 minutes)", $code);
-        $sent = $twilioService->sendWhatsApp(str_contains($phoneNumber, "+242") ? $phoneNumber : "+242{$phoneNumber}", $message);
+        $sent = $this->sendOtpCode(
+            $messagingProviderFactory,
+            str_contains($phoneNumber, "+242") ? $phoneNumber : "+242{$phoneNumber}",
+            $message
+        );
 
         if (!$sent) {
 
@@ -666,4 +694,53 @@ class AuthController extends AbstractController
     }
 
 
+    /**
+     * Normalise un numéro de téléphone congolais en format E.164.
+     *
+     * Exemples acceptés :
+     * +242060000001
+     * 00242060000001
+     * 242060000001
+     * 060000001
+     * 060 000 001
+     *
+     * Retourne toujours +242XXXXXXXXX ou null si le numéro est invalide.
+     */
+    private function normalizePhone(?string $phoneNumber): ?string
+    {
+        if ($phoneNumber === null) {
+            return null;
+        }
+
+        $phone = trim($phoneNumber);
+
+        if ($phone === '') {
+            return null;
+        }
+
+        // Supprime les séparateurs courants.
+        $phone = preg_replace('/[\s().-]+/', '', $phone) ?? '';
+
+        // 00242XXXXXXXXX -> +242XXXXXXXXX
+        if (str_starts_with($phone, '00')) {
+            $phone = '+' . substr($phone, 2);
+        }
+
+        // 242XXXXXXXXX -> +242XXXXXXXXX
+        if (str_starts_with($phone, '242')) {
+            $phone = '+' . $phone;
+        }
+
+        // Format national : 0XXXXXXXX -> +242XXXXXXXXX
+        if (preg_match('/^0([0-9]{8})$/', $phone, $matches)) {
+            $phone = '+242' . $matches[1];
+        }
+
+        // Format final attendu.
+        if (!preg_match('/^\+242[0-9]{9}$/', $phone)) {
+            return null;
+        }
+
+        return $phone;
+    }
 }
