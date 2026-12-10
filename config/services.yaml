@@ -101,6 +101,7 @@ services:
 
     App\Service\Otp\ConfiguredOtpSender:
         arguments:
+            $environment: '%env(OTP_ENV)%'
             $deliveryMode: '%env(default:transito.otp.delivery_mode:OTP_DELIVERY_MODE)%'
             $testRedirectPhone: '%env(default:transito.otp.test_redirect_phone:OTP_TEST_REDIRECT_PHONE)%'
 
