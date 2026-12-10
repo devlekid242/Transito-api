@@ -658,6 +658,7 @@ class TicketController extends AbstractController
             'embarque' => 'Utilisé',
             'annule' => 'Annulé',
         ];
+        $amount = $ticket->getTicketAmount();
         $isCancelled = $normalizedStatus === 'annule';
         $departureCity = $trip?->getDepartureCity() ?? $trip?->getDeparturePoint()?->getCity() ?? '';
         $arrivalCity = $trip?->getArrivalCity() ?? $trip?->getArrivalPoint()?->getCity() ?? '';
@@ -669,6 +670,7 @@ class TicketController extends AbstractController
             'ticketNumber' => 'TKT-' . $ticket->getId(),
             'passengerName' => $ticket->getPassengerName(),
             'passengerPhone' => $ticket->getPassengerPhone(),
+            'ticketAmount' => $amount !== null ? (float)$amount : null,
             'agencyName' => $agencyName,
             'tripNumber' => $trip ? 'TRIP-' . $trip->getId() : null,
             'departureCity' => $departureCity,
