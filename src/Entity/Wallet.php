@@ -90,7 +90,7 @@ class Wallet
 
     #[ORM\Column(name: 'updated_at', type: Types::DATETIME_MUTABLE)]
     #[Groups(['wallet:read'])]
-    private ?\DateTimeInterface $updatedAt = null;
+    private ?\DateTimeImmutable $updatedAt = null;
 
     /**
      * 👈 NOUVEAU (audit intégrité financière) : verrouillage optimiste.
@@ -112,7 +112,7 @@ class Wallet
 
     public function __construct()
     {
-        $this->updatedAt = new \DateTime();
+        $this->updatedAt = new \DateTimeImmutable();
     }
 
     public function getVersion(): int
@@ -303,7 +303,7 @@ class Wallet
 
     public function touch(): static
     {
-        $this->updatedAt = new \DateTime();
+        $this->updatedAt = new \DateTimeImmutable();
         return $this;
     }
 
