@@ -290,6 +290,7 @@ class PartnerFinanceController extends AbstractController
                 'id' => $tx->getId(),
                 'description' => $tx->getDescription(),
                 'type' => $tx->getType(),
+                'amount' => $this->toXafInteger($tx->getAmount()),
                 'status' => $status,
                 'reservationId' => $tx->getReservation()?->getId(),
                 'withdrawalId' => $tx->getWithdrawalRequest()?->getId(),
