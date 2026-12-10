@@ -16,7 +16,7 @@ parameters:
     transito.payment_confirm.cooldown_seconds: 4
     transito.payment_confirm.user_limit: 20
     transito.payout.stale_pending_minutes: 30
-    transito.otp.delivery_mode: 'development_log'
+    transito.otp.delivery_mode: 'whatsapp'
     transito.otp.test_redirect_phone: ''
     transito.otp.phone_hourly_limit: 5
     transito.otp.ip_hourly_limit: 20
